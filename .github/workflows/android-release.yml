@@ -18,7 +18,6 @@ concurrency:
 
 env:
   MAX_RETAINED_BUILDS: 5
-  RELEASE_TAG: Preview
 
 jobs:
   release:
@@ -244,20 +243,27 @@ jobs:
           echo "app_version_code=${APP_VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "packaged_count=${PACKAGED_COUNT}" >> "$GITHUB_OUTPUT"
 
-      - name: Move Preview tag to current commit
+      - name: Create git tag for this build
         run: |
+          RELEASE_TAG="${{ steps.meta.outputs.release_version }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -fa "${RELEASE_TAG}" -m "Preview ${{ steps.meta.outputs.release_version }}"
+          git tag -fa "${RELEASE_TAG}" -m "預覽版 Preview (v${{ steps.apk.outputs.app_version_name }} #${{ steps.meta.outputs.build_number }})"
           git push origin "refs/tags/${RELEASE_TAG}" --force
 
-      - name: Ensure Preview release exists and upload APKs one-by-one in order
+      - name: Create new Release, upload APKs sequentially, and keep latest 5 preview releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+          RELEASE_TAG="${{ steps.meta.outputs.release_version }}"
+          TITLE="預覽版 Preview (v${{ steps.apk.outputs.app_version_name }} #${{ steps.meta.outputs.build_number }})"
+
+          # 建立本次專屬預覽版 Release（每次推送獨立一個）
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists; updating assets."
+          else
             gh release create "${RELEASE_TAG}" \
-              --title "Preview ${{ steps.meta.outputs.release_version }}" \
+              --title "${TITLE}" \
               --notes "Preparing assets..." \
               --prerelease \
               --latest=false
@@ -270,113 +276,35 @@ jobs:
             gh release upload "${RELEASE_TAG}" "$APK_PATH" --clobber
           done < "${RUNNER_TEMP}/upload_order.txt"
 
-      - name: Remove legacy APKs, keep latest 5 builds sorted newest-to-oldest, and update notes
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          ASSETS_JSON=$(gh release view "${RELEASE_TAG}" --json assets)
+          # 產生本次構建說明與 6 欄下載表格
+          CUR_ASSETS_JSON=$(gh release view "${RELEASE_TAG}" --json assets)
+          printf '%s' "$CUR_ASSETS_JSON" > "${RUNNER_TEMP}/cur_assets.json"
 
-          # 先刪除所有不符合新規則的遺留 APK（例如舊版 999998_ / 999999_ / MediaConverter-* 檔名）
-          mapfile -t LEGACY_ASSETS < <(
-            echo "$ASSETS_JSON" | jq -r '
-              .assets
-              | map(select(
-                  (.name | endswith(".apk")) and
-                  ((.name | test("^[0-9]+\\.[0-9]{8}\\.[0-9]{6}(\\.[A-Za-z0-9_-]+)?\\.apk$")) | not)
-                ))
-              | .[].name
-            '
-          )
-          for LEGACY_ASSET in "${LEGACY_ASSETS[@]}"; do
-            [ -z "$LEGACY_ASSET" ] && continue
-            echo "Deleting legacy non-conforming asset: ${LEGACY_ASSET}"
-            gh release delete-asset "${RELEASE_TAG}" "${LEGACY_ASSET}" --yes || true
-          done
-
-          # 重新讀取目前的資產清單，以「構建次數.日期.時間」為組別，依數值由新到舊排序（保留最新 5 組）
-          ASSETS_JSON=$(gh release view "${RELEASE_TAG}" --json assets)
-          mapfile -t BUILD_GROUPS < <(
-            echo "$ASSETS_JSON" | jq -r '
-              def group_key($n):
-                if ($n | test("^[0-9]+\\.[0-9]{8}\\.[0-9]{6}(\\.[A-Za-z0-9_-]+)?\\.apk$")) then
-                  ($n | capture("^(?<ver>[0-9]+\\.[0-9]{8}\\.[0-9]{6})").ver)
-                else
-                  ""
-                end;
-              def build_num($g):
-                ($g | split(".")[0] | tonumber);
-              def build_stamp($g):
-                (($g | split(".")[1]) + ($g | split(".")[2]));
-              .assets
-              | map(select(.name | endswith(".apk")))
-              | map(group_key(.name))
-              | map(select(length > 0))
-              | unique
-              | sort_by([build_num(.), build_stamp(.)])
-              | reverse
-              | .[]
-            '
-          )
-
-          GROUP_COUNT=${#BUILD_GROUPS[@]}
-          echo "Build groups in ${RELEASE_TAG}: ${GROUP_COUNT}"
-
-          if [ "$GROUP_COUNT" -gt "$MAX_RETAINED_BUILDS" ]; then
-            EXPIRED_GROUPS=("${BUILD_GROUPS[@]:MAX_RETAINED_BUILDS}")
-            for EXP_VER in "${EXPIRED_GROUPS[@]}"; do
-              mapfile -t EXPIRED_ASSETS < <(
-                echo "$ASSETS_JSON" | jq -r --arg ver "$EXP_VER" '
-                  .assets
-                  | map(select(
-                      (.name == ($ver + ".apk")) or
-                      (.name | startswith($ver + ".") and endswith(".apk"))
-                    ))
-                  | .[].name
-                '
-              )
-              for OLD_ASSET in "${EXPIRED_ASSETS[@]}"; do
-                echo "Deleting expired asset (${EXP_VER}): ${OLD_ASSET}"
-                gh release delete-asset "${RELEASE_TAG}" "${OLD_ASSET}" --yes || true
-              done
-            done
-          fi
-
-          # 依 KomiyaTaichi/musicplayer preview 格式產生表格與標題（保留舊構建的版本號與提交版本）
-          PREV_RELEASE_JSON=$(gh release view "${RELEASE_TAG}" --json assets,body)
-          export PREV_RELEASE_JSON
-          export CUR_VER="${{ steps.meta.outputs.release_version }}"
-          export CUR_APP_VER="v${{ steps.apk.outputs.app_version_name }}"
-          export CUR_BUILD_NUM="${{ steps.meta.outputs.build_number }}"
-          export CUR_SHA_SHORT="${GITHUB_SHA:0:7}"
-          export MAX_RETAINED="${MAX_RETAINED_BUILDS}"
-          export USING_SECRET="${{ steps.signing.outputs.using_secret_keystore }}"
-          export MISSING_SECRETS="${{ steps.signing.outputs.missing_secrets }}"
-          export RELEASE_NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
-
+          CUR_ASSETS_FILE="${RUNNER_TEMP}/cur_assets.json" \
+          CUR_VER="${RELEASE_TAG}" \
+          CUR_APP_VER="v${{ steps.apk.outputs.app_version_name }}" \
+          CUR_BUILD_NUM="${{ steps.meta.outputs.build_number }}" \
+          CUR_SHA_SHORT="${GITHUB_SHA:0:7}" \
+          MAX_RETAINED="${MAX_RETAINED_BUILDS}" \
+          USING_SECRET="${{ steps.signing.outputs.using_secret_keystore }}" \
+          MISSING_SECRETS="${{ steps.signing.outputs.missing_secrets }}" \
+          RELEASE_NOTES_FILE="${RUNNER_TEMP}/release_notes.md" \
           python3 - <<'PYEOF'
           import json, os, re
 
-          data = json.loads(os.environ["PREV_RELEASE_JSON"])
-          assets = data.get("assets", [])
-          prev_body = data.get("body") or ""
+          with open(os.environ["CUR_ASSETS_FILE"], encoding="utf-8") as f:
+              assets = json.load(f).get("assets", [])
 
-          cur_ver = os.environ["CUR_VER"]
-          cur_app_ver = os.environ["CUR_APP_VER"]
-          cur_sha = os.environ["CUR_SHA_SHORT"]
+          ver = os.environ["CUR_VER"]
+          app_ver = os.environ["CUR_APP_VER"]
+          bnum = os.environ["CUR_BUILD_NUM"]
+          sha = os.environ["CUR_SHA_SHORT"]
           max_retained = int(os.environ["MAX_RETAINED"])
           using_secret = os.environ["USING_SECRET"]
           missing_secrets = os.environ["MISSING_SECRETS"]
 
-          # Extract previously recorded (version, commit) per build ID
-          meta_map = {}
-          row_pat = re.compile(
-              r'^\|\s*`(\d+\.\d{8}\.\d{6})`\s*\|\s*`([^`]+)`\s*\|\s*`#\d+`\s*\|\s*`([^`]+)`\s*\|'
-          )
-          for line in prev_body.splitlines():
-              m = row_pat.match(line.strip())
-              if m:
-                  meta_map[m.group(1)] = (m.group(2), m.group(3))
-          meta_map[cur_ver] = (cur_app_ver, cur_sha)
+          _, d, t = ver.split(".")
+          dt_str = f"{d[:4]}-{d[4:6]}-{d[6:8]} {t[:2]}:{t[2:4]}:{t[4:6]} UTC+8"
 
           apk_pat = re.compile(r'^(\d+\.\d{8}\.\d{6})(?:\.([A-Za-z0-9_-]+))?\.apk$')
           abi_order = ["universal", "arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
@@ -388,43 +316,25 @@ jobs:
               "x86_64": "x86_64",
           }
 
-          groups = {}
+          asset_urls = {}
           for a in assets:
-              name = a.get("name", "")
-              m = apk_pat.match(name)
-              if not m:
-                  continue
-              ver, abi = m.group(1), (m.group(2) or "universal")
-              groups.setdefault(ver, {})[abi] = a.get("url", "")
+              m = apk_pat.match(a.get("name", ""))
+              if m and m.group(1) == ver:
+                  asset_urls[m.group(2) or "universal"] = a.get("url", "")
 
-          sorted_vers = sorted(
-              groups.keys(),
-              key=lambda v: (int(v.split(".")[0]), v.split(".")[1] + v.split(".")[2]),
-              reverse=True,
-          )[:max_retained]
+          links = [
+              f"[{abi_labels[abi]}]({asset_urls[abi]})"
+              for abi in abi_order
+              if abi in asset_urls
+          ]
 
           lines = [
-              f"此版本為每次推送至 `main`/`master` 後自動構建的**預覽版**，保留最新 `{max_retained}` 組構建（每組含全架構、`arm64-v8a`、`armeabi-v7a`、`x86`、`x86_64` 共 5 個 APK；檔名不影響 APK 內部版本名稱與版本號）。命名格式：`構建次數.8位構建日期.6位構建時間.架構.apk`（全架構包隱去末尾「`.架構`」）。",
-              "",
-              "### 已保留的構建版本（新 → 舊，點擊標籤直接下載）",
+              f"此版本為推送至 `main`/`master` 後自動建立的**預覽版**（每次推送獨立發佈，僅保留最新 `{max_retained}` 個預覽版本；每組含全架構、`arm64-v8a`、`armeabi-v7a`、`x86`、`x86_64` 共 5 個 APK；檔名不影響 APK 內部版本名稱與版本號）。命名格式：`構建次數.8位構建日期.6位構建時間.架構.apk`（全架構包隱去末尾「`.架構`」）。",
               "",
               "| 構建識別 | 版本號 | 構建編號 | 提交版本 | 構建時間 | 下載連結 |",
               "| --- | --- | --- | --- | --- | --- |",
+              f"| `{ver}` | `{app_ver}` | `#{bnum}` | `{sha}` | `{dt_str}` | {' · '.join(links)} |",
           ]
-
-          for ver in sorted_vers:
-              bnum, d, t = ver.split(".")
-              app_ver, sha = meta_map.get(ver, (f"v1.0.{d}", "—"))
-              dt_str = f"{d[:4]}-{d[4:6]}-{d[6:8]} {t[:2]}:{t[2:4]}:{t[4:6]} UTC+8"
-              ver_assets = groups[ver]
-              links = [
-                  f"[{abi_labels[abi]}]({ver_assets[abi]})"
-                  for abi in abi_order
-                  if abi in ver_assets
-              ]
-              lines.append(
-                  f"| `{ver}` | `{app_ver}` | `#{bnum}` | `{sha}` | `{dt_str}` | {' · '.join(links)} |"
-              )
 
           if using_secret == "false":
               lines.extend([
@@ -437,5 +347,42 @@ jobs:
           PYEOF
 
           gh release edit "${RELEASE_TAG}" \
-            --title "預覽版 Preview (v${{ steps.apk.outputs.app_version_name }} #${{ steps.meta.outputs.build_number }})" \
+            --title "${TITLE}" \
             --notes-file "${RUNNER_TEMP}/release_notes.md"
+
+          # 自動保留最新 MAX_RETAINED_BUILDS 個自動預覽版（僅清理符合 `構建次數.8位日期.6位時間` 格式的 tag，不影響手動發佈版）
+          ALL_RELEASES_JSON=$(gh release list --limit 100 --json tagName)
+          printf '%s' "$ALL_RELEASES_JSON" > "${RUNNER_TEMP}/all_releases.json"
+          EXPIRED_TAGS_FILE="${RUNNER_TEMP}/expired_tags.txt"
+          : > "$EXPIRED_TAGS_FILE"
+
+          ALL_RELEASES_FILE="${RUNNER_TEMP}/all_releases.json" \
+          MAX_RETAINED="${MAX_RETAINED_BUILDS}" \
+          EXPIRED_TAGS_FILE="$EXPIRED_TAGS_FILE" \
+          python3 - <<'PYEOF'
+          import json, os, re
+
+          with open(os.environ["ALL_RELEASES_FILE"], encoding="utf-8") as f:
+              releases = json.load(f)
+          max_retained = int(os.environ["MAX_RETAINED"])
+          tag_pat = re.compile(r'^(\d+)\.(\d{8})\.(\d{6})$')
+
+          preview_tags = []
+          for r in releases:
+              tag = r.get("tagName", "")
+              m = tag_pat.match(tag)
+              if m:
+                  preview_tags.append((int(m.group(1)), m.group(2) + m.group(3), tag))
+
+          preview_tags.sort(reverse=True)
+          expired = [item[2] for item in preview_tags[max_retained:]]
+          with open(os.environ["EXPIRED_TAGS_FILE"], "w", encoding="utf-8") as f:
+              for tag in expired:
+                  f.write(tag + "\n")
+          PYEOF
+
+          while IFS= read -r OLD_TAG; do
+            [ -z "$OLD_TAG" ] && continue
+            echo "Deleting expired preview release and tag: ${OLD_TAG}"
+            gh release delete "${OLD_TAG}" --cleanup-tag --yes || true
+          done < "$EXPIRED_TAGS_FILE"
