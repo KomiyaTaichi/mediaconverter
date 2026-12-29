@@ -3,6 +3,7 @@
     <string name="app_subtitle">マルチトラック音声結合・変換ツール</string>
 
     <!-- Navigation -->
+    <string name="nav_studio">編集・出力</string>
     <string name="nav_mixer">トラック</string>
     <string name="nav_export">出力設定</string>
     <string name="nav_history">タスク</string>

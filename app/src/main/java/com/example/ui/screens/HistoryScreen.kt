@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -8,9 +7,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -33,6 +29,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -69,11 +67,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -126,15 +126,23 @@ fun HistoryScreen(
         records.filter { it.status == ConversionStatus.FAILED.name }
     }
 
-    var selectedTab by rememberSaveable {
-        mutableStateOf(
-            if (activeJobs.isNotEmpty()) ConversionStatus.IN_PROGRESS else ConversionStatus.COMPLETED,
-        )
+    val tabs = remember { ConversionStatus.entries }
+    val initialPage = remember {
+        if (activeJobs.isNotEmpty()) ConversionStatus.IN_PROGRESS.ordinal else ConversionStatus.COMPLETED.ordinal
+    }
+    val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { tabs.size })
+    val coroutineScope = rememberCoroutineScope()
+    val selectedTab by remember { derivedStateOf { tabs[pagerState.currentPage] } }
+
+    val selectTab: (ConversionStatus) -> Unit = { tab ->
+        coroutineScope.launch {
+            pagerState.animateScrollToPage(tab.ordinal)
+        }
     }
 
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
-            selectedTab = requestedTab
+            pagerState.animateScrollToPage(requestedTab.ordinal)
             onRequestedTabConsumed()
         }
     }
@@ -271,7 +279,7 @@ fun HistoryScreen(
             ) {
                 FilterChip(
                     selected = selectedTab == ConversionStatus.IN_PROGRESS,
-                    onClick = { selectedTab = ConversionStatus.IN_PROGRESS },
+                    onClick = { selectTab(ConversionStatus.IN_PROGRESS) },
                     label = {
                         Text("${stringResource(R.string.history_tab_in_progress)} (${activeJobs.size})")
                     },
@@ -285,7 +293,7 @@ fun HistoryScreen(
                 )
                 FilterChip(
                     selected = selectedTab == ConversionStatus.COMPLETED,
-                    onClick = { selectedTab = ConversionStatus.COMPLETED },
+                    onClick = { selectTab(ConversionStatus.COMPLETED) },
                     label = {
                         Text("${stringResource(R.string.history_tab_completed)} (${completedRecords.size})")
                     },
@@ -299,7 +307,7 @@ fun HistoryScreen(
                 )
                 FilterChip(
                     selected = selectedTab == ConversionStatus.FAILED,
-                    onClick = { selectedTab = ConversionStatus.FAILED },
+                    onClick = { selectTab(ConversionStatus.FAILED) },
                     label = {
                         Text("${stringResource(R.string.history_tab_failed)} (${failedRecords.size})")
                     },
@@ -420,24 +428,15 @@ fun HistoryScreen(
                 }
             }
 
-            AnimatedContent(
-                targetState = selectedTab,
-                modifier = Modifier.weight(1f),
-                transitionSpec = {
-                    val forward = targetState.ordinal >= initialState.ordinal
-                    val enter = slideInHorizontally(
-                        animationSpec = tween(220, easing = FastOutSlowInEasing),
-                        initialOffsetX = { fullWidth -> if (forward) fullWidth / 6 else -fullWidth / 6 },
-                    ) + fadeIn(tween(180))
-                    val exit = slideOutHorizontally(
-                        animationSpec = tween(180, easing = FastOutSlowInEasing),
-                        targetOffsetX = { fullWidth -> if (forward) -fullWidth / 8 else fullWidth / 8 },
-                    ) + fadeOut(tween(140))
-                    enter togetherWith exit
-                },
-                label = "tasks_status_tab",
-            ) { tab ->
-                when (tab) {
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("history_status_pager"),
+            ) { page ->
+                when (tabs[page]) {
                     ConversionStatus.IN_PROGRESS -> {
                         if (activeJobs.isEmpty()) {
                             HistoryEmptyState(

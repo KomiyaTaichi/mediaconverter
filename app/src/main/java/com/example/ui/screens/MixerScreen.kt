@@ -15,23 +15,27 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -58,6 +62,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -72,6 +77,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,6 +86,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -94,13 +101,16 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.audio.FormatSupport
 import com.example.model.AudioTrackItem
+import com.example.model.ChannelMode
 import com.example.model.MergeMode
+import com.example.model.OutputFormat
 import com.example.model.PlaybackState
 import com.example.ui.OpusMixUiState
 import com.example.ui.components.ActivePlaybackBar
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.MiniWaveform
 import com.example.ui.theme.TrackAccentColors
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -125,10 +135,23 @@ fun MixerScreen(
     onClearAllTracks: () -> Unit,
     onTogglePreview: (AudioTrackItem) -> Unit,
     onStopPlayback: () -> Unit,
-    onOpenExportSettings: () -> Unit,
+    onFormatChange: (OutputFormat) -> Unit,
+    onSampleRateFollowSource: () -> Unit,
+    onSampleRateChange: (Int) -> Unit,
+    onChannelModeChange: (ChannelMode) -> Unit,
+    onBitrateChange: (Int) -> Unit,
+    onBitDepthFollowSource: () -> Unit,
+    onBitDepthChange: (Int) -> Unit,
+    onSoftLimiterChange: (Boolean) -> Unit,
+    onNormalizeChange: (Boolean) -> Unit,
+    onFileNameChange: (String) -> Unit,
     onStartConversion: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
     Column(modifier = modifier.fillMaxSize()) {
         // Console Header
         Row(
@@ -230,142 +253,10 @@ fun MixerScreen(
                     .fillMaxWidth(),
             )
         } else {
-            // Controls summary strip
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = stringResource(
-                                R.string.track_selected_summary,
-                                uiState.selectedCount,
-                                uiState.tracks.size,
-                            ),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = onSelectAll,
-                                modifier = Modifier.testTag("select_all_button"),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.action_select_all),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            TextButton(
-                                onClick = onClearSelection,
-                                modifier = Modifier.testTag("clear_selection_button"),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.action_clear_selection),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilterChip(
-                            selected = uiState.exportSettings.mergeMode == MergeMode.OVERLAY,
-                            onClick = { onMergeModeChange(MergeMode.OVERLAY) },
-                            label = { Text(stringResource(R.string.merge_mode_overlay)) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.GraphicEq,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("mode_overlay_chip"),
-                        )
-                        FilterChip(
-                            selected = uiState.exportSettings.mergeMode == MergeMode.CONCATENATE,
-                            onClick = { onMergeModeChange(MergeMode.CONCATENATE) },
-                            label = { Text(stringResource(R.string.merge_mode_concat)) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.MergeType,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                selectedLeadingIconColor = MaterialTheme.colorScheme.secondary,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("mode_concat_chip"),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = onImportContainer,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("import_container_inline_button"),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        ) {
-                            Icon(Icons.Rounded.AudioFile, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = stringResource(R.string.label_container_file),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onImportMultiple,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("import_multiple_inline_button"),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        ) {
-                            Icon(Icons.Rounded.LibraryMusic, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = stringResource(R.string.label_multi_tracks),
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                            )
-                        }
-                    }
+            val exportItemIndex = 1 + uiState.tracks.size
+            val scrollToExport: () -> Unit = {
+                coroutineScope.launch {
+                    listState.animateScrollToItem(exportItemIndex)
                 }
             }
 
@@ -382,153 +273,442 @@ fun MixerScreen(
                 )
             }
 
-            // Track Rack
-            LazyColumn(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                itemsIndexed(
-                    items = uiState.tracks,
-                    key = { _, item -> item.id },
-                ) { index, track ->
-                    val isThisPlaying = playbackState.activeId == track.id && playbackState.isPlaying
-                    val progress = if (playbackState.activeId == track.id && playbackState.durationMs > 0L) {
-                        (playbackState.positionMs.toFloat() / playbackState.durationMs).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    TrackRackCard(
-                        track = track,
-                        index = index,
-                        totalCount = uiState.tracks.size,
-                        mergeMode = uiState.exportSettings.mergeMode,
-                        isPlaying = isThisPlaying,
-                        playbackProgress = progress,
-                        onToggleSelect = { onToggleSelect(track.id) },
-                        onToggleMute = { onToggleMute(track.id) },
-                        onToggleSolo = { onToggleSolo(track.id) },
-                        onGainChange = { onGainChange(track.id, it) },
-                        onPanChange = { onPanChange(track.id, it) },
-                        onOffsetChange = { onOffsetChange(track.id, it) },
-                        onResetTrack = { onResetTrack(track.id) },
-                        onRenameRequest = { onRenameRequest(track) },
-                        onMoveUp = { onMoveTrack(track.id, -1) },
-                        onMoveDown = { onMoveTrack(track.id, 1) },
-                        onRemove = { onRemoveTrack(track.id) },
-                        onTogglePlay = { onTogglePreview(track) },
-                    )
-                }
-            }
+                val useTwoPane = maxWidth >= 840.dp
 
-            // Sticky Bottom Export Bar
-            val estimatedMs = uiState.estimatedDurationMs
-            val selectedFmt = uiState.exportSettings.format
-            val resolvedCh = uiState.channelResolution.resolvedChannels
-            val resolvedSr = uiState.sampleRateResolution.resolvedSampleRate
-            val estimatedBytes = FormatSupport.estimateOutputBytes(
-                settings = uiState.exportSettings,
-                durationMs = estimatedMs,
-                resolvedChannels = resolvedCh,
-                resolvedSampleRate = resolvedSr,
-            )
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(
+                if (useTwoPane) {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .clickable(onClick = onOpenExportSettings)
-                            .padding(vertical = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        if (selectedFmt != null) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                FormatBadge(
-                                    text = selectedFmt.shortLabel,
-                                    accentColor = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    text = "${FormatSupport.formatSampleRate(resolvedSr)} · ${resolvedCh}ch",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = stringResource(R.string.nav_export),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp),
+                        LazyColumn(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            item(key = "controls_summary") {
+                                ControlsSummaryCard(
+                                    uiState = uiState,
+                                    onSelectAll = onSelectAll,
+                                    onClearSelection = onClearSelection,
+                                    onMergeModeChange = onMergeModeChange,
+                                    onImportContainer = onImportContainer,
+                                    onImportMultiple = onImportMultiple,
                                 )
                             }
-                            Text(
-                                text = "${FormatSupport.formatDuration(estimatedMs)} · ${stringResource(R.string.label_estimated_prefix, FormatSupport.formatFileSize(estimatedBytes))}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        } else {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = stringResource(R.string.nav_export),
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = stringResource(R.string.error_no_format_selected),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
+                            itemsIndexed(
+                                items = uiState.tracks,
+                                key = { _, item -> item.id },
+                            ) { index, track ->
+                                val isThisPlaying = playbackState.activeId == track.id && playbackState.isPlaying
+                                val progress = if (playbackState.activeId == track.id && playbackState.durationMs > 0L) {
+                                    (playbackState.positionMs.toFloat() / playbackState.durationMs).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                TrackRackCard(
+                                    track = track,
+                                    index = index,
+                                    totalCount = uiState.tracks.size,
+                                    mergeMode = uiState.exportSettings.mergeMode,
+                                    isPlaying = isThisPlaying,
+                                    playbackProgress = progress,
+                                    onToggleSelect = { onToggleSelect(track.id) },
+                                    onToggleMute = { onToggleMute(track.id) },
+                                    onToggleSolo = { onToggleSolo(track.id) },
+                                    onGainChange = { onGainChange(track.id, it) },
+                                    onPanChange = { onPanChange(track.id, it) },
+                                    onOffsetChange = { onOffsetChange(track.id, it) },
+                                    onResetTrack = { onResetTrack(track.id) },
+                                    onRenameRequest = { onRenameRequest(track) },
+                                    onMoveUp = { onMoveTrack(track.id, -1) },
+                                    onMoveDown = { onMoveTrack(track.id, 1) },
+                                    onRemove = { onRemoveTrack(track.id) },
+                                    onTogglePlay = { onTogglePreview(track) },
                                 )
                             }
-                            Text(
-                                text = FormatSupport.formatDuration(estimatedMs),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
+                                .padding(top = 4.dp, bottom = 16.dp),
+                        ) {
+                            ExportSettingsSection(
+                                uiState = uiState,
+                                onFormatChange = onFormatChange,
+                                onSampleRateFollowSource = onSampleRateFollowSource,
+                                onSampleRateChange = onSampleRateChange,
+                                onChannelModeChange = onChannelModeChange,
+                                onBitrateChange = onBitrateChange,
+                                onBitDepthFollowSource = onBitDepthFollowSource,
+                                onBitDepthChange = onBitDepthChange,
+                                onSoftLimiterChange = onSoftLimiterChange,
+                                onNormalizeChange = onNormalizeChange,
+                                onFileNameChange = onFileNameChange,
+                                onStartConversion = onStartConversion,
+                                showInlineConvertButton = true,
                             )
                         }
                     }
-                    Button(
-                        onClick = if (selectedFmt != null) onStartConversion else onOpenExportSettings,
-                        enabled = uiState.selectedCount > 0 && uiState.conversionProgress == null,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("mixer_convert_button"),
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Unified scrollable Tracks + Export section
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            item(key = "controls_summary") {
+                                ControlsSummaryCard(
+                                    uiState = uiState,
+                                    onSelectAll = onSelectAll,
+                                    onClearSelection = onClearSelection,
+                                    onMergeModeChange = onMergeModeChange,
+                                    onImportContainer = onImportContainer,
+                                    onImportMultiple = onImportMultiple,
+                                )
+                            }
+                            itemsIndexed(
+                                items = uiState.tracks,
+                                key = { _, item -> item.id },
+                            ) { index, track ->
+                                val isThisPlaying = playbackState.activeId == track.id && playbackState.isPlaying
+                                val progress = if (playbackState.activeId == track.id && playbackState.durationMs > 0L) {
+                                    (playbackState.positionMs.toFloat() / playbackState.durationMs).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                TrackRackCard(
+                                    track = track,
+                                    index = index,
+                                    totalCount = uiState.tracks.size,
+                                    mergeMode = uiState.exportSettings.mergeMode,
+                                    isPlaying = isThisPlaying,
+                                    playbackProgress = progress,
+                                    onToggleSelect = { onToggleSelect(track.id) },
+                                    onToggleMute = { onToggleMute(track.id) },
+                                    onToggleSolo = { onToggleSolo(track.id) },
+                                    onGainChange = { onGainChange(track.id, it) },
+                                    onPanChange = { onPanChange(track.id, it) },
+                                    onOffsetChange = { onOffsetChange(track.id, it) },
+                                    onResetTrack = { onResetTrack(track.id) },
+                                    onRenameRequest = { onRenameRequest(track) },
+                                    onMoveUp = { onMoveTrack(track.id, -1) },
+                                    onMoveDown = { onMoveTrack(track.id, 1) },
+                                    onRemove = { onRemoveTrack(track.id) },
+                                    onTogglePlay = { onTogglePreview(track) },
+                                )
+                            }
+                            item(key = "export_settings") {
+                                Column(
+                                    modifier = Modifier.padding(top = 6.dp, bottom = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                                    ExportSettingsSection(
+                                        uiState = uiState,
+                                        onFormatChange = onFormatChange,
+                                        onSampleRateFollowSource = onSampleRateFollowSource,
+                                        onSampleRateChange = onSampleRateChange,
+                                        onChannelModeChange = onChannelModeChange,
+                                        onBitrateChange = onBitrateChange,
+                                        onBitDepthFollowSource = onBitDepthFollowSource,
+                                        onBitDepthChange = onBitDepthChange,
+                                        onSoftLimiterChange = onSoftLimiterChange,
+                                        onNormalizeChange = onNormalizeChange,
+                                        onFileNameChange = onFileNameChange,
+                                        onStartConversion = onStartConversion,
+                                        showInlineConvertButton = false,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Sticky Bottom Export Bar (hidden while typing filename)
+                        if (!isImeVisible) {
+                            StickyExportBar(
+                                uiState = uiState,
+                                onOpenExportSettings = scrollToExport,
+                                onStartConversion = onStartConversion,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlsSummaryCard(
+    uiState: OpusMixUiState,
+    onSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
+    onMergeModeChange: (MergeMode) -> Unit,
+    onImportContainer: () -> Unit,
+    onImportMultiple: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.track_selected_summary,
+                        uiState.selectedCount,
+                        uiState.tracks.size,
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = onSelectAll,
+                        modifier = Modifier.testTag("select_all_button"),
                     ) {
                         Text(
-                            text = if (selectedFmt != null) {
-                                stringResource(R.string.action_convert_merge)
-                            } else {
-                                stringResource(R.string.action_choose_format)
-                            },
-                            style = MaterialTheme.typography.labelLarge,
+                            text = stringResource(R.string.action_select_all),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    TextButton(
+                        onClick = onClearSelection,
+                        modifier = Modifier.testTag("clear_selection_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_clear_selection),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(
+                    selected = uiState.exportSettings.mergeMode == MergeMode.OVERLAY,
+                    onClick = { onMergeModeChange(MergeMode.OVERLAY) },
+                    label = { Text(stringResource(R.string.merge_mode_overlay)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        selectedLeadingIconColor = MaterialTheme.colorScheme.primary,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("mode_overlay_chip"),
+                )
+                FilterChip(
+                    selected = uiState.exportSettings.mergeMode == MergeMode.CONCATENATE,
+                    onClick = { onMergeModeChange(MergeMode.CONCATENATE) },
+                    label = { Text(stringResource(R.string.merge_mode_concat)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.MergeType,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        selectedLeadingIconColor = MaterialTheme.colorScheme.secondary,
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("mode_concat_chip"),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onImportContainer,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("import_container_inline_button"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Icon(Icons.Rounded.AudioFile, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.label_container_file),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onImportMultiple,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("import_multiple_inline_button"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    Icon(Icons.Rounded.LibraryMusic, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = stringResource(R.string.label_multi_tracks),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StickyExportBar(
+    uiState: OpusMixUiState,
+    onOpenExportSettings: () -> Unit,
+    onStartConversion: () -> Unit,
+) {
+    val estimatedMs = uiState.estimatedDurationMs
+    val selectedFmt = uiState.exportSettings.format
+    val resolvedCh = uiState.channelResolution.resolvedChannels
+    val resolvedSr = uiState.sampleRateResolution.resolvedSampleRate
+    val estimatedBytes = FormatSupport.estimateOutputBytes(
+        settings = uiState.exportSettings,
+        durationMs = estimatedMs,
+        resolvedChannels = resolvedCh,
+        resolvedSampleRate = resolvedSr,
+        resolvedBitDepth = uiState.bitDepthResolution.resolvedBitDepth,
+    )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = onOpenExportSettings)
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (selectedFmt != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FormatBadge(
+                            text = selectedFmt.shortLabel,
+                            accentColor = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "${FormatSupport.formatSampleRate(resolvedSr)} · ${resolvedCh}ch",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = stringResource(R.string.nav_export),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = "${FormatSupport.formatDuration(estimatedMs)} · ${stringResource(R.string.label_estimated_prefix, FormatSupport.formatFileSize(estimatedBytes))}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = stringResource(R.string.nav_export),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.error_no_format_selected),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Text(
+                        text = FormatSupport.formatDuration(estimatedMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Button(
+                onClick = if (selectedFmt != null) onStartConversion else onOpenExportSettings,
+                enabled = uiState.selectedCount > 0 && uiState.conversionProgress == null,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("mixer_convert_button"),
+            ) {
+                Text(
+                    text = if (selectedFmt != null) {
+                        stringResource(R.string.action_convert_merge)
+                    } else {
+                        stringResource(R.string.action_choose_format)
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                )
             }
         }
     }

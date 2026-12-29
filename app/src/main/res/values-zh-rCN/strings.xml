@@ -3,6 +3,7 @@
     <string name="app_subtitle">多轨道音频合并与格式转换</string>
 
     <!-- Navigation -->
+    <string name="nav_studio">混音与输出</string>
     <string name="nav_mixer">混音轨道</string>
     <string name="nav_export">输出格式</string>
     <string name="nav_history">任务</string>

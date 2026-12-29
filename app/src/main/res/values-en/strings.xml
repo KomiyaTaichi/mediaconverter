@@ -3,6 +3,7 @@
     <string name="app_subtitle">Multi-track Audio Mixer &amp; Converter</string>
 
     <!-- Navigation -->
+    <string name="nav_studio">Mix &amp; Export</string>
     <string name="nav_mixer">Tracks</string>
     <string name="nav_export">Export</string>
     <string name="nav_history">Tasks</string>

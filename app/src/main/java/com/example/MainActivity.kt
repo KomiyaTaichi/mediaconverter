@@ -48,14 +48,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.TaskAlt
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TaskAlt
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -105,7 +103,6 @@ import com.example.ui.OpusMixViewModel
 import com.example.ui.components.DeleteRecordDialog
 import com.example.ui.components.LanguagePickerDialog
 import com.example.ui.components.RenameTrackDialog
-import com.example.ui.screens.ExportScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.MixerScreen
 import com.example.ui.screens.PROJECT_GITHUB_URL
@@ -133,8 +130,7 @@ private enum class StudioTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
 ) {
-    MIXER("mixer", R.string.nav_mixer, Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq),
-    EXPORT("export", R.string.nav_export, Icons.Rounded.Tune, Icons.Outlined.Tune),
+    MIXER("mixer", R.string.nav_studio, Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq),
     TASKS("tasks", R.string.nav_history, Icons.Rounded.TaskAlt, Icons.Outlined.TaskAlt),
     SETTINGS("settings", R.string.nav_settings, Icons.Rounded.Settings, Icons.Outlined.Settings),
 }
@@ -591,12 +587,6 @@ fun OpusMixApp(
                                 onClearAllTracks = viewModel::clearAllTracks,
                                 onTogglePreview = viewModel::toggleTrackPreview,
                                 onStopPlayback = viewModel::stopPlayback,
-                                onOpenExportSettings = { currentTab = StudioTab.EXPORT },
-                                onStartConversion = startConversionWithNotifPrompt,
-                            )
-
-                            StudioTab.EXPORT -> ExportScreen(
-                                uiState = uiState,
                                 onFormatChange = viewModel::updateOutputFormat,
                                 onSampleRateFollowSource = viewModel::updateSampleRateFollowSource,
                                 onSampleRateChange = viewModel::updateSampleRate,
@@ -607,8 +597,6 @@ fun OpusMixApp(
                                 onSoftLimiterChange = viewModel::updateSoftLimiter,
                                 onNormalizeChange = viewModel::updateNormalize,
                                 onFileNameChange = viewModel::updateOutputFileName,
-                                onImportContainer = { openContainerLauncher.launch(importMimeTypes) },
-                                onImportMultiple = { openMultipleLauncher.launch(importMimeTypes) },
                                 onStartConversion = startConversionWithNotifPrompt,
                             )
 
@@ -775,7 +763,7 @@ private fun TabIconWithBadge(
     val count = when (tab) {
         StudioTab.MIXER -> trackCount
         StudioTab.TASKS -> historyCount
-        StudioTab.EXPORT, StudioTab.SETTINGS -> 0
+        StudioTab.SETTINGS -> 0
     }
     if (count > 0) {
         BadgedBox(
