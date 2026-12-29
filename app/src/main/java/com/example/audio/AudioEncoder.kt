@@ -60,7 +60,15 @@ object AudioEncoder {
                     encodeFlacPureKotlin(pcmFile, outputFile, sampleRate, channels, safeBitDepth, onProgress)
                 }
             }
-            OutputFormat.M4A -> encodeWithMediaMuxer(
+            OutputFormat.MP3 -> Mp3Encoder.encode(
+                pcmFile = pcmFile,
+                outputFile = outputFile,
+                sampleRate = sampleRate,
+                channels = channels,
+                bitrateKbps = bitrateKbps,
+                onProgress = onProgress,
+            )
+            OutputFormat.M4A, OutputFormat.MP4 -> encodeWithMediaMuxer(
                 pcmFile = pcmFile,
                 outputFile = outputFile,
                 mimeType = "audio/mp4a-latm",
@@ -138,6 +146,13 @@ object AudioEncoder {
                 magicHeader = "#!AMR\n",
                 sampleRate = 8000,
                 bitrateBps = snapAmrNbBitrate(bitrateKbps),
+                onProgress = onProgress,
+            )
+            OutputFormat.AU -> encodeAuMuLaw(
+                pcmFile = pcmFile,
+                outputFile = outputFile,
+                sampleRate = sampleRate,
+                channels = channels,
                 onProgress = onProgress,
             )
         }
@@ -961,6 +976,78 @@ object AudioEncoder {
             }
         }
         return crc
+    }
+
+    /**
+     * Pure-Kotlin Sun .snd / .au encoder using ITU-T G.711 8-bit μ-law lossy compression (2:1 ratio).
+     */
+    private suspend fun encodeAuMuLaw(
+        pcmFile: File,
+        outputFile: File,
+        sampleRate: Int,
+        channels: Int,
+        onProgress: (Float) -> Unit,
+    ) {
+        val inDataSize = pcmFile.length()
+        val sampleCount = inDataSize / 2L
+        val dataSize = sampleCount.coerceAtMost(0xFFFFFFFFL).toInt()
+
+        val header = ByteBuffer.allocate(24).order(ByteOrder.BIG_ENDIAN).apply {
+            putInt(0x2E736E64) // ".snd" magic
+            putInt(24)         // data offset
+            putInt(dataSize)   // data size in bytes (1 byte/sample)
+            putInt(1)          // encoding = 1 (8-bit ITU-T G.711 mu-law)
+            putInt(sampleRate)
+            putInt(channels)
+        }.array()
+
+        val inBuf = ByteArray(64 * 1024)
+        val outBuf = ByteArray(32 * 1024)
+        var copied = 0L
+
+        BufferedOutputStream(FileOutputStream(outputFile), 64 * 1024).use { out ->
+            out.write(header)
+            BufferedInputStream(FileInputStream(pcmFile), 64 * 1024).use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(inBuf)
+                    if (read <= 0) break
+                    val aligned = read - (read % 2)
+                    var op = 0
+                    var i = 0
+                    while (i < aligned) {
+                        val lo = inBuf[i].toInt() and 0xFF
+                        val hi = inBuf[i + 1].toInt() shl 8
+                        val sample = (hi or lo).toShort().toInt()
+                        outBuf[op++] = linearToMuLaw(sample)
+                        i += 2
+                    }
+                    out.write(outBuf, 0, op)
+                    copied += aligned
+                    onProgress((copied.toFloat() / inDataSize.coerceAtLeast(1L)).coerceIn(0f, 1f))
+                }
+            }
+            out.flush()
+        }
+        onProgress(1f)
+    }
+
+    internal fun linearToMuLaw(sample: Int): Byte {
+        val bias = 0x84 // 132
+        val clip = 32635
+        val sign = if (sample < 0) 0x80 else 0x00
+        var magnitude = if (sample < 0) -sample else sample
+        if (magnitude > clip) magnitude = clip
+        magnitude += bias
+
+        var exponent = 7
+        var mask = 0x4000
+        while (exponent > 0 && (magnitude and mask) == 0) {
+            exponent--
+            mask = mask ushr 1
+        }
+        val mantissa = (magnitude shr (exponent + 3)) and 0x0F
+        return (sign or (exponent shl 4) or mantissa).inv().toByte()
     }
 
     private fun readBlockFully(input: BufferedInputStream, buffer: ByteArray, length: Int): Int {

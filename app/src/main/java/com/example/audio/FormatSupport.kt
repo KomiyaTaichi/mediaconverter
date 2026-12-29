@@ -13,9 +13,11 @@ object FormatSupport {
 
     fun isFormatSupported(format: OutputFormat): Boolean {
         return when (format) {
+            OutputFormat.MP3, OutputFormat.AU -> true // Pure-Java LAME MP3 & pure-Kotlin G.711 mu-law AU
             OutputFormat.WAV, OutputFormat.AIFF -> true
             OutputFormat.FLAC -> true // Uses MediaCodec FLAC if present, else pure-Kotlin lossless FLAC writer
-            OutputFormat.M4A, OutputFormat.AAC, OutputFormat.THREE_GP -> hasEncoderForMime("audio/mp4a-latm")
+            OutputFormat.M4A, OutputFormat.MP4, OutputFormat.AAC, OutputFormat.THREE_GP ->
+                hasEncoderForMime("audio/mp4a-latm")
             OutputFormat.OPUS, OutputFormat.OGG, OutputFormat.WEBM -> {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasEncoderForMime("audio/opus")
             }
@@ -37,9 +39,12 @@ object FormatSupport {
         return when (format) {
             OutputFormat.AMR_NB -> listOf(8000)
             OutputFormat.AMR_WB -> listOf(16000)
+            OutputFormat.MP3 -> listOf(16000, 22050, 24000, 32000, 44100, 48000)
+            OutputFormat.AU -> listOf(8000, 16000, 22050, 24000, 32000, 44100, 48000)
             OutputFormat.OPUS, OutputFormat.OGG, OutputFormat.WEBM -> listOf(16000, 24000, 48000)
             OutputFormat.THREE_GP -> listOf(16000, 24000, 44100, 48000)
-            OutputFormat.M4A, OutputFormat.AAC -> listOf(16000, 24000, 44100, 48000, 88200, 96000)
+            OutputFormat.M4A, OutputFormat.MP4, OutputFormat.AAC ->
+                listOf(16000, 24000, 44100, 48000, 88200, 96000)
             OutputFormat.WAV, OutputFormat.FLAC, OutputFormat.AIFF ->
                 listOf(8000, 16000, 24000, 44100, 48000, 88200, 96000, 176400, 192000)
         }
@@ -181,7 +186,13 @@ object FormatSupport {
                 // Approximate typical lossless compression ratio ~62% of raw PCM
                 (seconds * sr * ch * bytesPerSample * 0.62).toLong()
             }
+            OutputFormat.AU -> {
+                // Sun .snd header (24 bytes) + 1 byte per sample per channel (8-bit G.711 mu-law)
+                24L + (seconds * sr * ch).toLong()
+            }
+            OutputFormat.MP3,
             OutputFormat.M4A,
+            OutputFormat.MP4,
             OutputFormat.AAC,
             OutputFormat.OPUS,
             OutputFormat.OGG,
@@ -190,7 +201,12 @@ object FormatSupport {
             OutputFormat.AMR_WB,
             OutputFormat.AMR_NB,
             -> {
-                val bps = settings.bitrateKbps * 1000.0
+                val effectiveKbps = if (format == OutputFormat.MP3 && sr < 32000) {
+                    settings.bitrateKbps.coerceAtMost(160)
+                } else {
+                    settings.bitrateKbps
+                }
+                val bps = effectiveKbps * 1000.0
                 (seconds * bps / 8.0 * 1.05).toLong()
             }
         }

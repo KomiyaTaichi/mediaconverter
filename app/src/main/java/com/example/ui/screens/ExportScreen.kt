@@ -18,13 +18,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
@@ -46,14 +52,28 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.example.R
 import com.example.audio.FormatSupport
 import com.example.model.ChannelMode
@@ -63,7 +83,7 @@ import com.example.model.SampleRateMode
 import com.example.ui.OpusMixUiState
 import com.example.ui.components.FormatBadge
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun ExportScreen(
     uiState: OpusMixUiState,
@@ -98,6 +118,18 @@ fun ExportScreen(
     val previewName = selectedFormat?.let {
         "${FormatSupport.sanitizeFileName(settings.outputFileName, fallback = defaultFallbackName)}.${it.extension}"
     }.orEmpty()
+    val filenameBringIntoView = remember { BringIntoViewRequester() }
+    val coroutineScope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    var isFileNameFocused by remember { mutableStateOf(false) }
+    val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
+    LaunchedEffect(isImeVisible, isFileNameFocused) {
+        if (isImeVisible && isFileNameFocused) {
+            delay(80)
+            filenameBringIntoView.bringIntoView()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -227,7 +259,9 @@ fun ExportScreen(
                         val supported = FormatSupport.isFormatSupported(format)
                         val selected = settings.format == format
                         val hintText = when (format) {
+                            OutputFormat.MP3 -> stringResource(R.string.format_hint_mp3)
                             OutputFormat.M4A -> stringResource(R.string.format_hint_m4a)
+                            OutputFormat.MP4 -> stringResource(R.string.format_hint_mp4)
                             OutputFormat.AAC -> stringResource(R.string.format_hint_aac)
                             OutputFormat.WAV -> stringResource(R.string.format_hint_wav)
                             OutputFormat.FLAC -> stringResource(R.string.format_hint_flac)
@@ -238,6 +272,7 @@ fun ExportScreen(
                             OutputFormat.THREE_GP -> stringResource(R.string.format_hint_3gp)
                             OutputFormat.AMR_WB -> stringResource(R.string.format_hint_amr_wb)
                             OutputFormat.AMR_NB -> stringResource(R.string.format_hint_amr_nb)
+                            OutputFormat.AU -> stringResource(R.string.format_hint_au)
                         }
                         Surface(
                             modifier = Modifier
@@ -650,7 +685,9 @@ fun ExportScreen(
 
                     // Output filename card
                     Surface(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewRequester(filenameBringIntoView),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -669,8 +706,21 @@ fun ExportScreen(
                                 onValueChange = onFileNameChange,
                                 label = { Text(stringResource(R.string.export_filename_label)) },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { focusManager.clearFocus() },
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .onFocusChanged { focusState ->
+                                        isFileNameFocused = focusState.isFocused
+                                        if (focusState.isFocused) {
+                                            coroutineScope.launch {
+                                                delay(120)
+                                                filenameBringIntoView.bringIntoView()
+                                            }
+                                        }
+                                    }
                                     .testTag("output_filename_input"),
                             )
                             Row(
@@ -747,6 +797,7 @@ fun ExportScreen(
                     }
                 }
             }
+            Spacer(Modifier.height(12.dp))
         }
     }
 }

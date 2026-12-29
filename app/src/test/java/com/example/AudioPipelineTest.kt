@@ -393,6 +393,68 @@ class AudioPipelineTest {
         }
     }
 
+    @Test
+    fun mp3PureJavaEncodingAndAuMuLawEncoding() = runTest {
+        // Stereo 44.1 kHz 192 kbps MP3 (MPEG-1 Layer III)
+        val pcmStereo = writeSinePcm(tempFolder.newFile("mp3_st.pcm"), 44100, 2, 44100 / 2, 440.0, 0.5)
+        val mp3Stereo = tempFolder.newFile("out_st.mp3")
+        AudioEncoder.encode(pcmStereo, mp3Stereo, OutputFormat.MP3, 44100, 2, 192)
+        val mp3Bytes = mp3Stereo.readBytes()
+        assertTrue("MP3 output should be non-empty", mp3Bytes.size > 2000)
+        // Verify MPEG-1/2 Layer III frame sync (0xFF followed by 0xE0..0xFF mask)
+        assertEquals(0xFF.toByte(), mp3Bytes[0])
+        assertEquals("Expected MPEG Layer III sync header", 0xE0, mp3Bytes[1].toInt() and 0xE0)
+        // Verify MP3 is substantially smaller than raw 16-bit PCM (lossy compression)
+        assertTrue("MP3 should compress smaller than PCM", mp3Bytes.size < pcmStereo.length())
+
+        // Mono 22.05 kHz MP3 requesting 320 kbps should clamp cleanly to MPEG-2 max (160 kbps)
+        val pcmMono = writeSinePcm(tempFolder.newFile("mp3_mono.pcm"), 22050, 1, 22050 / 2, 880.0, 0.4)
+        val mp3Mono = tempFolder.newFile("out_mono.mp3")
+        AudioEncoder.encode(pcmMono, mp3Mono, OutputFormat.MP3, 22050, 1, 320)
+        val monoBytes = mp3Mono.readBytes()
+        assertTrue("Mono MPEG-2 MP3 output should be non-empty", monoBytes.size > 1000)
+        assertEquals(0xFF.toByte(), monoBytes[0])
+        assertEquals(0xE0, monoBytes[1].toInt() and 0xE0)
+
+        // AU (Sun .snd 8-bit ITU-T G.711 mu-law, 2:1 lossy compression)
+        val frames = 1600
+        val pcmAu = writeSinePcm(tempFolder.newFile("au_src.pcm"), 16000, 2, frames, 523.25, 0.5)
+        val auFile = tempFolder.newFile("out.au")
+        AudioEncoder.encode(pcmAu, auFile, OutputFormat.AU, 16000, 2, 0)
+        val auBytes = auFile.readBytes()
+        val auHdr = ByteBuffer.wrap(auBytes, 0, 24).order(ByteOrder.BIG_ENDIAN)
+        assertEquals(".snd magic expected", 0x2E736E64, auHdr.getInt(0))
+        assertEquals(24, auHdr.getInt(4))
+        assertEquals(frames * 2, auHdr.getInt(8))
+        assertEquals(1, auHdr.getInt(12)) // G.711 mu-law
+        assertEquals(16000, auHdr.getInt(16))
+        assertEquals(2, auHdr.getInt(20))
+        assertEquals(24 + frames * 2, auBytes.size)
+        // Verify ITU-T G.711 silence byte mapping
+        assertEquals(0xFF.toByte(), AudioEncoder.linearToMuLaw(0))
+        assertEquals(0x80.toByte(), AudioEncoder.linearToMuLaw(32767))
+        assertEquals(0x00.toByte(), AudioEncoder.linearToMuLaw(-32768))
+
+        // Verify FormatSupport reports MP3, MP4, AU correctly
+        assertTrue(FormatSupport.isFormatSupported(OutputFormat.MP3))
+        assertTrue(FormatSupport.isFormatSupported(OutputFormat.AU))
+        assertEquals(
+            24L + (10L * 16000L * 2L),
+            FormatSupport.estimateOutputBytes(ExportSettings(OutputFormat.AU), 10_000L, 2, 16000),
+        )
+        assertTrue(
+            FormatSupport.estimateOutputBytes(ExportSettings(OutputFormat.MP3, bitrateKbps = 192), 10_000L, 2, 44100) > 0L,
+        )
+        // Verify MPEG-2 bitrate cap (160 kbps) reflected in estimate
+        val estMp3LowSr = FormatSupport.estimateOutputBytes(
+            ExportSettings(OutputFormat.MP3, bitrateKbps = 320), 10_000L, 1, 22050,
+        )
+        val estMp3Cap = FormatSupport.estimateOutputBytes(
+            ExportSettings(OutputFormat.MP3, bitrateKbps = 160), 10_000L, 1, 22050,
+        )
+        assertEquals(estMp3Cap, estMp3LowSr)
+    }
+
     private fun writeSinePcm(
         file: File,
         sampleRate: Int,

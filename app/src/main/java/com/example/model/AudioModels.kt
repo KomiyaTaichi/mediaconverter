@@ -12,10 +12,30 @@ enum class OutputFormat(
     val maxChannels: Int = 2,
     val supportedBitDepths: List<Int> = emptyList(),
 ) {
+    MP3(
+        displayName = "MP3 (LAME)",
+        shortLabel = "MP3",
+        extension = "mp3",
+        mimeType = "audio/mpeg",
+        codecMime = "audio/mpeg",
+        isLossless = false,
+        defaultBitrateKbps = 192,
+        supportedBitrates = listOf(32, 64, 96, 128, 160, 192, 256, 320),
+    ),
     M4A(
         displayName = "M4A (AAC-LC)",
         shortLabel = "M4A",
         extension = "m4a",
+        mimeType = "audio/mp4",
+        codecMime = "audio/mp4a-latm",
+        isLossless = false,
+        defaultBitrateKbps = 192,
+        supportedBitrates = listOf(64, 96, 128, 192, 256, 320, 384, 512),
+    ),
+    MP4(
+        displayName = "MP4 (AAC)",
+        shortLabel = "MP4",
+        extension = "mp4",
         mimeType = "audio/mp4",
         codecMime = "audio/mp4a-latm",
         isLossless = false,
@@ -126,6 +146,16 @@ enum class OutputFormat(
         defaultBitrateKbps = 12,
         supportedBitrates = listOf(5, 7, 8, 10, 12),
         maxChannels = 1,
+    ),
+    AU(
+        displayName = "AU (G.711 μ-law)",
+        shortLabel = "AU",
+        extension = "au",
+        mimeType = "audio/basic",
+        codecMime = "audio/g711-mlaw",
+        isLossless = false,
+        defaultBitrateKbps = 0,
+        supportedBitrates = emptyList(),
     ),
 }
 

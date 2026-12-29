@@ -39,7 +39,7 @@
     <!-- Empty states -->
     <string name="empty_mixer_title">Import multi-track audio to begin</string>
     <string name="empty_mixer_desc">Supports .opus / .ogg / .webm / .mkv / .mka / .m4a / .mp4 / .aac / .mp3 / .flac / .wav / .aiff / .3gp / .amr and multi-stem Opus.</string>
-    <string name="empty_mixer_formats_hint">Export: M4A · AAC · WAV · FLAC · AIFF · OPUS · OGG · WEBM · 3GP · AMR</string>
+    <string name="empty_mixer_formats_hint">Export: MP3 · M4A · MP4 · AAC · WAV · FLAC · AIFF · OPUS · OGG · WEBM · 3GP · AMR · AU</string>
     <string name="empty_history_title">No completed tasks yet</string>
     <string name="empty_history_desc">Converted audio files appear here for quick playback, sharing, or saving to a device folder.</string>
 
@@ -63,7 +63,9 @@
     <string name="label_selected_folder">Selected Folder</string>
 
     <!-- Format hints -->
+    <string name="format_hint_mp3">Classic LAME lossy compression with universal compatibility</string>
     <string name="format_hint_m4a">Best compatibility, compact size and balanced quality</string>
+    <string name="format_hint_mp4">Standard MP4 container with lossy AAC-LC audio</string>
     <string name="format_hint_aac">Raw ADTS AAC stream compatible with web and players</string>
     <string name="format_hint_wav">Uncompressed lossless PCM for editing</string>
     <string name="format_hint_flac">Lossless compression preserving full detail</string>
@@ -74,6 +76,7 @@
     <string name="format_hint_3gp">Lightweight 3GPP AAC audio for legacy devices</string>
     <string name="format_hint_amr_wb">Wideband voice codec (16 kHz mono), ultra compact</string>
     <string name="format_hint_amr_nb">Narrowband voice codec (8 kHz mono), smallest size</string>
+    <string name="format_hint_au">Sun AU 8-bit μ-law lossy encoding (2:1 compression)</string>
 
     <!-- Export settings -->
     <string name="export_format_title">Output Format</string>

@@ -39,7 +39,7 @@
     <!-- Empty states -->
     <string name="empty_mixer_title">音声を読み込んでミキシング開始</string>
     <string name="empty_mixer_desc">.opus / .ogg / .webm / .mkv / .mka / .m4a / .mp4 / .aac / .mp3 / .flac / .wav / .aiff / .3gp / .amr とマルチステム Opus に対応。</string>
-    <string name="empty_mixer_formats_hint">出力：M4A · AAC · WAV · FLAC · AIFF · OPUS · OGG · WEBM · 3GP · AMR</string>
+    <string name="empty_mixer_formats_hint">出力：MP3 · M4A · MP4 · AAC · WAV · FLAC · AIFF · OPUS · OGG · WEBM · 3GP · AMR · AU</string>
     <string name="empty_history_title">完了したタスクはありません</string>
     <string name="empty_history_desc">変換した音声ファイルはここに保存され、試聴・共有・端末へのエクスポートが可能です。</string>
 
@@ -63,7 +63,9 @@
     <string name="label_selected_folder">選択済みフォルダ</string>
 
     <!-- Format hints -->
+    <string name="format_hint_mp3">定番の LAME 非可逆圧縮、幅広い端末・再生機に対応</string>
     <string name="format_hint_m4a">互換性が高く、軽量でバランスの良い音質</string>
+    <string name="format_hint_mp4">標準 MP4 コンテナ格納の AAC-LC 非可逆音声</string>
     <string name="format_hint_aac">標準 ADTS 生ストリーム、幅広いプレイヤー対応</string>
     <string name="format_hint_wav">非圧縮ロスレス PCM、編集用途に最適</string>
     <string name="format_hint_flac">可逆圧縮で元の音質をそのまま保持</string>
@@ -74,6 +76,7 @@
     <string name="format_hint_3gp">軽量 3GPP コンテナの AAC 音声</string>
     <string name="format_hint_amr_wb">広帯域音声コーデック（16 kHz モノラル）、超軽量</string>
     <string name="format_hint_amr_nb">狭帯域通話音声（8 kHz モノラル）、最小サイズ</string>
+    <string name="format_hint_au">Sun AU 8-bit μ-law 非可逆圧縮（2:1 圧縮率）</string>
 
     <!-- Export settings -->
     <string name="export_format_title">出力フォーマット</string>

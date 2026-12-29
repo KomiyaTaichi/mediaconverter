@@ -39,7 +39,7 @@
     <!-- Empty states -->
     <string name="empty_mixer_title">导入多轨道音频开始混音</string>
     <string name="empty_mixer_desc">支持 .opus / .ogg / .webm / .mkv / .mka / .m4a / .mp4 / .aac / .mp3 / .flac / .wav / .aiff / .3gp / .amr 等音频与多声道分轨 Opus。</string>
-    <string name="empty_mixer_formats_hint">输出：M4A · AAC · WAV · FLAC · AIFF · OPUS · OGG · WEBM · 3GP · AMR</string>
+    <string name="empty_mixer_formats_hint">输出：MP3 · M4A · MP4 · AAC · WAV · FLAC · AIFF · OPUS · OGG · WEBM · 3GP · AMR · AU</string>
     <string name="empty_history_title">暂无已完成任务</string>
     <string name="empty_history_desc">完成合并转换的音频文件会自动保存在这里，随时可试听、分享或导出至设备文件夹。</string>
 
@@ -63,7 +63,9 @@
     <string name="label_selected_folder">已选文件夹</string>
 
     <!-- Format hints -->
+    <string name="format_hint_mp3">经典 LAME 有损压缩，几乎支持所有设备与播放器</string>
     <string name="format_hint_m4a">全平台兼容性最佳，体积小音质均衡</string>
+    <string name="format_hint_mp4">标准 MP4 容器封装的 AAC-LC 有损音频</string>
     <string name="format_hint_aac">标准 ADTS 原始码流，播放器与网页兼容</string>
     <string name="format_hint_wav">未压缩无损格式，适合后期剪辑使用</string>
     <string name="format_hint_flac">无损压缩，完整保留原始动态细节</string>
@@ -74,6 +76,7 @@
     <string name="format_hint_3gp">轻量 3GPP 容器 AAC 音频，兼容老旧设备</string>
     <string name="format_hint_amr_wb">宽频语音编码（16 kHz 单声道），体积小巧</string>
     <string name="format_hint_amr_nb">窄频通话语音编码（8 kHz 单声道），最小体积</string>
+    <string name="format_hint_au">Sun AU 8-bit μ-law 对数有损压缩（2:1 压缩比）</string>
 
     <!-- Export settings -->
     <string name="export_format_title">输出音频格式</string>

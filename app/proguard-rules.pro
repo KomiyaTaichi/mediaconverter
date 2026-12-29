@@ -15,3 +15,7 @@
 
 # Keep AndroidX / Compose runtime safe
 -dontwarn androidx.compose.**
+
+# jump3r includes desktop lowlevel wrappers referencing javax.sound.sampled (unused on Android)
+-dontwarn javax.sound.sampled.**
+
