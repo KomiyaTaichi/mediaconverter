@@ -84,8 +84,10 @@ jobs:
               exit 1
             fi
 
-            # app/build.gradle.kts 固定讀取別名 "upload"；若原金鑰別名不同，僅在臨時副本更名（不影響金鑰與簽章憑證）
-            if ! LC_ALL=C keytool -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
+            # 找出實際的私鑰別名（app/build.gradle.kts 固定讀取 "upload"）
+            if LC_ALL=C keytool -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
+              SRC_ALIAS="upload"
+            else
               SRC_ALIAS="$SECRET_KEY_ALIAS"
               if [ -z "$SRC_ALIAS" ]; then
                 SRC_ALIAS=$(LC_ALL=C keytool -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASSWORD" | awk -F',' '/PrivateKeyEntry/ { gsub(/^[ \t]+|[ \t]+$/, "", $1); print $1; exit }')
@@ -94,18 +96,55 @@ jobs:
                 echo "::error::無法在 keystore 中找到任何 PrivateKeyEntry，請確認 STORE_PASSWORD 是否正確或設定 KEY_ALIAS secret。"
                 exit 1
               fi
+            fi
+
+            # 提前驗證私鑰解密密碼（透過環境變數傳遞，避免出現在命令列或等待 3 分鐘編譯後才失敗）
+            CHECK_JAVA="${RUNNER_TEMP}/CheckKey.java"
+            cat > "$CHECK_JAVA" <<'JEOF'
+          import java.io.File;
+          import java.security.Key;
+          import java.security.KeyStore;
+          public class CheckKey {
+              public static void main(String[] args) throws Exception {
+                  String path = System.getenv("CK_PATH");
+                  String storePass = System.getenv("CK_STORE_PASS");
+                  String alias = System.getenv("CK_ALIAS");
+                  String keyPass = System.getenv("CK_KEY_PASS");
+                  KeyStore ks = KeyStore.getInstance(new File(path), storePass.toCharArray());
+                  Key k = ks.getKey(alias, keyPass.toCharArray());
+                  if (k == null) System.exit(2);
+              }
+          }
+          JEOF
+
+            EFFECTIVE_KEY_PASS=""
+            if CK_PATH="$KEYSTORE_FILE" CK_STORE_PASS="$SECRET_STORE_PASSWORD" CK_ALIAS="$SRC_ALIAS" CK_KEY_PASS="$SECRET_KEY_PASSWORD" java "$CHECK_JAVA" >/dev/null 2>&1; then
+              EFFECTIVE_KEY_PASS="$SECRET_KEY_PASSWORD"
+              echo "Key decryption check passed with KEY_PASSWORD."
+            elif CK_PATH="$KEYSTORE_FILE" CK_STORE_PASS="$SECRET_STORE_PASSWORD" CK_ALIAS="$SRC_ALIAS" CK_KEY_PASS="$SECRET_STORE_PASSWORD" java "$CHECK_JAVA" >/dev/null 2>&1; then
+              EFFECTIVE_KEY_PASS="$SECRET_STORE_PASSWORD"
+              echo "::warning::KEY_PASSWORD 無法解密私鑰，但 STORE_PASSWORD 驗證成功（常見於 PKCS12 金鑰庫）。本次自動改用 STORE_PASSWORD 簽章，建議同步更新 GitHub Secret KEY_PASSWORD。"
+            else
+              rm -f "$CHECK_JAVA"
+              echo "::error::STORE_PASSWORD 已開啟 keystore，但 KEY_PASSWORD 與 STORE_PASSWORD 都無法解密私鑰（常見於密碼錯誤或含多餘空白/換行）。請檢查 GitHub Secret KEY_PASSWORD 後重試。"
+              exit 1
+            fi
+            rm -f "$CHECK_JAVA"
+
+            # 若原金鑰別名非 "upload"，僅在臨時副本更名（不影響金鑰與簽章憑證）
+            if [ "$SRC_ALIAS" != "upload" ]; then
               echo "Detected non-'upload' key alias in keystore; mapping alias to 'upload' on temporary copy."
               LC_ALL=C keytool -changealias \
                 -keystore "$KEYSTORE_FILE" \
                 -storepass "$SECRET_STORE_PASSWORD" \
-                -keypass "$SECRET_KEY_PASSWORD" \
+                -keypass "$EFFECTIVE_KEY_PASS" \
                 -alias "$SRC_ALIAS" \
                 -destalias upload
             fi
 
             echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> "$GITHUB_ENV"
-            echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${EFFECTIVE_KEY_PASS}" >> "$GITHUB_ENV"
             echo "using_secret_keystore=true" >> "$GITHUB_OUTPUT"
             echo "Using release keystore from GitHub Secrets."
           else
