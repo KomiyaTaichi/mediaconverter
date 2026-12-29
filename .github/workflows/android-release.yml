@@ -209,13 +209,31 @@ jobs:
             gh release upload "${RELEASE_TAG}" "$APK_PATH" --clobber
           done < "${RUNNER_TEMP}/upload_order.txt"
 
-      - name: Keep latest 5 builds sorted newest-to-oldest and update notes
+      - name: Remove legacy APKs, keep latest 5 builds sorted newest-to-oldest, and update notes
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           ASSETS_JSON=$(gh release view "${RELEASE_TAG}" --json assets)
-          # 以「構建次數.日期.時間」為組別，依數值由新到舊排序（保留最新 5 組）
-          # 兼容舊版帶有「999999_MediaConverter-」前綴的遺留檔名，以確保不會混淆
+
+          # 先刪除所有不符合新規則的遺留 APK（例如舊版 999998_ / 999999_ / MediaConverter-* 檔名）
+          mapfile -t LEGACY_ASSETS < <(
+            echo "$ASSETS_JSON" | jq -r '
+              .assets
+              | map(select(
+                  (.name | endswith(".apk")) and
+                  ((.name | test("^[0-9]+\\.[0-9]{8}\\.[0-9]{6}(\\.[A-Za-z0-9_-]+)?\\.apk$")) | not)
+                ))
+              | .[].name
+            '
+          )
+          for LEGACY_ASSET in "${LEGACY_ASSETS[@]}"; do
+            [ -z "$LEGACY_ASSET" ] && continue
+            echo "Deleting legacy non-conforming asset: ${LEGACY_ASSET}"
+            gh release delete-asset "${RELEASE_TAG}" "${LEGACY_ASSET}" --yes || true
+          done
+
+          # 重新讀取目前的資產清單，以「構建次數.日期.時間」為組別，依數值由新到舊排序（保留最新 5 組）
+          ASSETS_JSON=$(gh release view "${RELEASE_TAG}" --json assets)
           mapfile -t BUILD_GROUPS < <(
             echo "$ASSETS_JSON" | jq -r '
               def group_key($n):
@@ -240,7 +258,7 @@ jobs:
           )
 
           GROUP_COUNT=${#BUILD_GROUPS[@]}
-          echo "New-format build groups in ${RELEASE_TAG}: ${GROUP_COUNT}"
+          echo "Build groups in ${RELEASE_TAG}: ${GROUP_COUNT}"
 
           if [ "$GROUP_COUNT" -gt "$MAX_RETAINED_BUILDS" ]; then
             EXPIRED_GROUPS=("${BUILD_GROUPS[@]:MAX_RETAINED_BUILDS}")
@@ -262,81 +280,101 @@ jobs:
             done
           fi
 
-          # 依「新構建 → 舊構建」且每個構建內依「全架構 → arm64-v8a → armeabi-v7a → x86 → x86_64」輸出保留清單
-          RETAINED_JSON=$(gh release view "${RELEASE_TAG}" --json assets)
-          RETAINED_LIST_FILE="${RUNNER_TEMP}/retained_list.md"
-          : > "$RETAINED_LIST_FILE"
+          # 依 KomiyaTaichi/musicplayer preview 格式產生表格與標題（保留舊構建的版本號與提交版本）
+          PREV_RELEASE_JSON=$(gh release view "${RELEASE_TAG}" --json assets,body)
+          export PREV_RELEASE_JSON
+          export CUR_VER="${{ steps.meta.outputs.release_version }}"
+          export CUR_APP_VER="v${{ steps.apk.outputs.app_version_name }}"
+          export CUR_BUILD_NUM="${{ steps.meta.outputs.build_number }}"
+          export CUR_SHA_SHORT="${GITHUB_SHA:0:7}"
+          export MAX_RETAINED="${MAX_RETAINED_BUILDS}"
+          export USING_SECRET="${{ steps.signing.outputs.using_secret_keystore }}"
+          export MISSING_SECRETS="${{ steps.signing.outputs.missing_secrets }}"
+          export RELEASE_NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
 
-          mapfile -t KEPT_GROUPS < <(
-            echo "$RETAINED_JSON" | jq -r '
-              def group_key($n):
-                if ($n | test("^[0-9]+\\.[0-9]{8}\\.[0-9]{6}(\\.[A-Za-z0-9_-]+)?\\.apk$")) then
-                  ($n | capture("^(?<ver>[0-9]+\\.[0-9]{8}\\.[0-9]{6})").ver)
-                else
-                  ""
-                end;
-              def build_num($g): ($g | split(".")[0] | tonumber);
-              def build_stamp($g): (($g | split(".")[1]) + ($g | split(".")[2]));
-              .assets
-              | map(select(.name | endswith(".apk")))
-              | map(group_key(.name))
-              | map(select(length > 0))
-              | unique
-              | sort_by([build_num(.), build_stamp(.)])
-              | reverse
-              | .[]
-            '
+          python3 - <<'PYEOF'
+          import json, os, re
+
+          data = json.loads(os.environ["PREV_RELEASE_JSON"])
+          assets = data.get("assets", [])
+          prev_body = data.get("body") or ""
+
+          cur_ver = os.environ["CUR_VER"]
+          cur_app_ver = os.environ["CUR_APP_VER"]
+          cur_sha = os.environ["CUR_SHA_SHORT"]
+          max_retained = int(os.environ["MAX_RETAINED"])
+          using_secret = os.environ["USING_SECRET"]
+          missing_secrets = os.environ["MISSING_SECRETS"]
+
+          # Extract previously recorded (version, commit) per build ID
+          meta_map = {}
+          row_pat = re.compile(
+              r'^\|\s*`(\d+\.\d{8}\.\d{6})`\s*\|\s*`([^`]+)`\s*\|\s*`#\d+`\s*\|\s*`([^`]+)`\s*\|'
           )
+          for line in prev_body.splitlines():
+              m = row_pat.match(line.strip())
+              if m:
+                  meta_map[m.group(1)] = (m.group(2), m.group(3))
+          meta_map[cur_ver] = (cur_app_ver, cur_sha)
 
-          for VER in "${KEPT_GROUPS[@]}"; do
-            echo "#### ${VER}" >> "$RETAINED_LIST_FILE"
-            echo "$RETAINED_JSON" | jq -r --arg ver "$VER" '
-              def abi_rank($n; $v):
-                if ($n == ($v + ".apk")) then 0
-                elif ($n == ($v + ".arm64-v8a.apk")) then 1
-                elif ($n == ($v + ".armeabi-v7a.apk")) then 2
-                elif ($n == ($v + ".x86.apk")) then 3
-                elif ($n == ($v + ".x86_64.apk")) then 4
-                else 9 end;
-              def abi_label($n; $v):
-                if ($n == ($v + ".apk")) then "全架構"
-                elif ($n == ($v + ".arm64-v8a.apk")) then "arm64-v8a"
-                elif ($n == ($v + ".armeabi-v7a.apk")) then "armeabi-v7a"
-                elif ($n == ($v + ".x86.apk")) then "x86"
-                elif ($n == ($v + ".x86_64.apk")) then "x86_64"
-                else "other" end;
-              .assets
-              | map(select((.name == ($ver + ".apk")) or (.name | startswith($ver + ".") and endswith(".apk"))))
-              | sort_by([abi_rank(.name; $ver), .name])
-              | .[]
-              | "- **" + abi_label(.name; $ver) + "**：[" + .name + "](" + .url + ") (`" + (((.size / 1048576 * 100) | round) / 100 | tostring) + " MB`)"
-            ' >> "$RETAINED_LIST_FILE"
-            echo "" >> "$RETAINED_LIST_FILE"
-          done
+          apk_pat = re.compile(r'^(\d+\.\d{8}\.\d{6})(?:\.([A-Za-z0-9_-]+))?\.apk$')
+          abi_order = ["universal", "arm64-v8a", "armeabi-v7a", "x86", "x86_64"]
+          abi_labels = {
+              "universal": "全架構",
+              "arm64-v8a": "arm64-v8a",
+              "armeabi-v7a": "armeabi-v7a",
+              "x86": "x86",
+              "x86_64": "x86_64",
+          }
 
-          {
-            echo "## 媒體轉換 Preview 自動構建"
-            echo ""
-            echo "### 最新構建資訊"
-            echo "- **Release 版本號（東8區 / UTC+8）**：\`${{ steps.meta.outputs.release_version }}\`"
-            echo "- **APK 實際版本 (\`versionName\`)**：\`${{ steps.apk.outputs.app_version_name }}\`"
-            echo "- **版本代碼 (\`versionCode\`)**：\`${{ steps.apk.outputs.app_version_code }}\`"
-            echo "- **命名規則**：\`構建次數.8位構建日期.6位構建時間[.架構].apk\`（東8區時間，全架構不加 \`.架構\`）"
-            echo "- **架構順序**：全架構 → arm64-v8a → armeabi-v7a → x86 → x86_64（逐一循序上傳）"
-            echo "- **Commit**：\`${{ github.sha }}\`"
-            echo ""
-            echo "| 架構 | 檔名 | 大小 | SHA-256 |"
-            echo "| --- | --- | --- | --- |"
-            cat "${RUNNER_TEMP}/current_build_table.md"
-            if [ "${{ steps.signing.outputs.using_secret_keystore }}" = "false" ]; then
-              echo ""
-              echo "> ⚠️ 本次使用臨時簽章金鑰打包（未讀取到 Secrets：\`${{ steps.signing.outputs.missing_secrets }}\`）。如需跨版本覆蓋安裝，請確認已設定在 GitHub **Settings → Secrets and variables → Actions → Repository secrets** 且名稱完全一致。"
-            fi
-            echo ""
-            echo "### 保留版本（最多 ${MAX_RETAINED_BUILDS} 個構建，新 → 舊）"
-            cat "$RETAINED_LIST_FILE"
-          } > "${RUNNER_TEMP}/release_notes.md"
+          groups = {}
+          for a in assets:
+              name = a.get("name", "")
+              m = apk_pat.match(name)
+              if not m:
+                  continue
+              ver, abi = m.group(1), (m.group(2) or "universal")
+              groups.setdefault(ver, {})[abi] = a.get("url", "")
+
+          sorted_vers = sorted(
+              groups.keys(),
+              key=lambda v: (int(v.split(".")[0]), v.split(".")[1] + v.split(".")[2]),
+              reverse=True,
+          )[:max_retained]
+
+          lines = [
+              f"此版本為每次推送至 `main`/`master` 後自動構建的**預覽版**，保留最新 `{max_retained}` 組構建（每組含全架構、`arm64-v8a`、`armeabi-v7a`、`x86`、`x86_64` 共 5 個 APK；檔名不影響 APK 內部版本名稱與版本號）。命名格式：`構建次數.8位構建日期.6位構建時間.架構.apk`（全架構包隱去末尾「`.架構`」）。",
+              "",
+              "### 已保留的構建版本（新 → 舊，點擊標籤直接下載）",
+              "",
+              "| 構建識別 | 版本號 | 構建編號 | 提交版本 | 構建時間 | 下載連結 |",
+              "| --- | --- | --- | --- | --- | --- |",
+          ]
+
+          for ver in sorted_vers:
+              bnum, d, t = ver.split(".")
+              app_ver, sha = meta_map.get(ver, (f"v1.0.{d}", "—"))
+              dt_str = f"{d[:4]}-{d[4:6]}-{d[6:8]} {t[:2]}:{t[2:4]}:{t[4:6]} UTC+8"
+              ver_assets = groups[ver]
+              links = [
+                  f"[{abi_labels[abi]}]({ver_assets[abi]})"
+                  for abi in abi_order
+                  if abi in ver_assets
+              ]
+              lines.append(
+                  f"| `{ver}` | `{app_ver}` | `#{bnum}` | `{sha}` | `{dt_str}` | {' · '.join(links)} |"
+              )
+
+          if using_secret == "false":
+              lines.extend([
+                  "",
+                  f"> ⚠️ 本次使用臨時簽章金鑰打包（未讀取到 Secrets：`{missing_secrets}`）。如需跨版本覆蓋安裝，請確認已設定在 GitHub **Settings → Secrets and variables → Actions → Repository secrets** 且名稱完全一致。",
+              ])
+
+          with open(os.environ["RELEASE_NOTES_FILE"], "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          PYEOF
 
           gh release edit "${RELEASE_TAG}" \
-            --title "Preview ${{ steps.meta.outputs.release_version }}" \
+            --title "預覽版 Preview (v${{ steps.apk.outputs.app_version_name }} #${{ steps.meta.outputs.build_number }})" \
             --notes-file "${RUNNER_TEMP}/release_notes.md"
