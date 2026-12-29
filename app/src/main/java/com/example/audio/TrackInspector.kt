@@ -78,6 +78,7 @@ class TrackInspector(private val context: Context) {
                                     channelCount = stream.channelCount,
                                     durationMs = stream.durationMs,
                                     bitrateKbps = bitrateKbps,
+                                    bitDepth = 16,
                                     language = stream.language,
                                     accentIndex = startAccentIndex + idx,
                                     isLoadingWaveform = true,
@@ -112,6 +113,7 @@ class TrackInspector(private val context: Context) {
                                 channelCount = stem.channelCount,
                                 durationMs = stem.durationMs,
                                 bitrateKbps = bitrateKbps,
+                                bitDepth = 16,
                                 language = stem.language,
                                 accentIndex = startAccentIndex + idx,
                                 isLoadingWaveform = true,
@@ -151,6 +153,7 @@ class TrackInspector(private val context: Context) {
                                     channelCount = ch,
                                     durationMs = durMs,
                                     bitrateKbps = kbps,
+                                    bitDepth = aiffInfo?.bitsPerSample ?: 16,
                                     accentIndex = startAccentIndex,
                                     isLoadingWaveform = true,
                                 ),
@@ -181,6 +184,7 @@ class TrackInspector(private val context: Context) {
                                 channelCount = aiffInfo.channels.coerceIn(1, 16),
                                 durationMs = aiffInfo.durationMs,
                                 bitrateKbps = kbps,
+                                bitDepth = aiffInfo.bitsPerSample,
                                 accentIndex = startAccentIndex,
                                 isLoadingWaveform = true,
                             ),
@@ -213,6 +217,7 @@ class TrackInspector(private val context: Context) {
                             channelCount = wavInfo.channels.coerceIn(1, 16),
                             durationMs = wavInfo.durationMs,
                             bitrateKbps = kbps,
+                            bitDepth = if (wavInfo.isFloat) 32 else wavInfo.bitsPerSample,
                             accentIndex = startAccentIndex,
                             isLoadingWaveform = true,
                         ),
@@ -264,6 +269,17 @@ class TrackInspector(private val context: Context) {
                         0
                     }
 
+                    val detectedBitDepth = when {
+                        mime.equals("audio/flac", ignoreCase = true) -> {
+                            FlacHeaderInspector.inspect(localCopy)?.bitsPerSample
+                                ?: if (FfmpegEngine.isAvailable()) FfmpegEngine.probeSourceBitDepth(localCopy.absolutePath) else 16
+                        }
+                        mime.equals("audio/alac", ignoreCase = true) ||
+                            mime.equals("audio/raw", ignoreCase = true) -> {
+                            if (FfmpegEngine.isAvailable()) FfmpegEngine.probeSourceBitDepth(localCopy.absolutePath) else 16
+                        }
+                        else -> 16
+                    }
                     tracks.add(
                         AudioTrackItem(
                             id = UUID.randomUUID().toString(),
@@ -278,6 +294,7 @@ class TrackInspector(private val context: Context) {
                             channelCount = channels,
                             durationMs = durationMs,
                             bitrateKbps = bitrateKbps,
+                            bitDepth = detectedBitDepth,
                             language = language,
                             accentIndex = startAccentIndex + audioIdx,
                             isLoadingWaveform = true,

@@ -98,11 +98,17 @@ class ConversionManager private constructor(private val appContext: Context) {
             activeTracks,
             selectedFormat,
         ).resolvedChannels
-        val safeBitDepth = if (selectedFormat.supportedBitDepths.contains(settings.pcmBitDepth)) {
-            settings.pcmBitDepth
-        } else {
-            selectedFormat.supportedBitDepths.maxOrNull() ?: 16
-        }
+        val channelLayout = FormatSupport.channelLayoutNameFor(
+            channels = safeChannels,
+            mode = settings.channelMode,
+            format = selectedFormat,
+        )
+        val safeBitDepth = FormatSupport.resolveOutputBitDepth(
+            settings.bitDepthMode,
+            settings.pcmBitDepth,
+            activeTracks,
+            selectedFormat,
+        ).resolvedBitDepth
         val fallbackName = lctx.getString(R.string.default_output_filename)
         val safeBaseName = FormatSupport.sanitizeFileName(settings.outputFileName, fallback = fallbackName)
         val mergeModeLabel = if (settings.mergeMode == MergeMode.OVERLAY) {
@@ -199,6 +205,7 @@ class ConversionManager private constructor(private val appContext: Context) {
                         targetSampleRate = safeRate,
                         targetChannels = safeChannels,
                         targetBitDepth = safeBitDepth,
+                        channelLayout = channelLayout,
                         onProgress = { p ->
                             updateJobProgress(
                                 jobId = jobId,
@@ -321,6 +328,7 @@ class ConversionManager private constructor(private val appContext: Context) {
                         bitrateKbps = if (selectedFormat.isLossless) 0 else settings.bitrateKbps,
                         pcmBitDepth = safeBitDepth,
                         applyDitherFor16Bit = applyDither,
+                        channelLayout = channelLayout,
                         onProgress = { p ->
                             updateJobProgress(
                                 jobId = jobId,

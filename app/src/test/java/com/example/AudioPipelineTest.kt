@@ -165,10 +165,22 @@ class AudioPipelineTest {
         assertTrue(monoRes.isDetected)
 
         val sixChTrack = monoTrack.copy(id = "s", channelCount = 6)
-        val clampedRes = FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.FOLLOW_SOURCE, listOf(monoTrack, sixChTrack))
-        assertEquals(2, clampedRes.resolvedChannels)
-        assertEquals(6, clampedRes.sourceMaxChannels)
-        assertTrue(clampedRes.wasClamped)
+        val clampedMp3 = FormatSupport.resolveOutputChannels(
+            com.example.model.ChannelMode.FOLLOW_SOURCE,
+            listOf(monoTrack, sixChTrack),
+            OutputFormat.MP3,
+        )
+        assertEquals(2, clampedMp3.resolvedChannels)
+        assertEquals(6, clampedMp3.sourceMaxChannels)
+        assertTrue(clampedMp3.wasClamped)
+
+        val surroundM4a = FormatSupport.resolveOutputChannels(
+            com.example.model.ChannelMode.FOLLOW_SOURCE,
+            listOf(monoTrack, sixChTrack),
+            OutputFormat.M4A,
+        )
+        assertEquals(6, surroundM4a.resolvedChannels)
+        assertFalse(surroundM4a.wasClamped)
 
         assertEquals(1, FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.MONO, listOf(sixChTrack)).resolvedChannels)
         assertEquals(2, FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.STEREO, listOf(monoTrack)).resolvedChannels)
@@ -665,6 +677,7 @@ class AudioPipelineTest {
     @Test
     fun bestQualityDefaultsForAllFormats() {
         val defaults = ExportSettings()
+        assertEquals(com.example.model.BitDepthMode.FOLLOW_SOURCE, defaults.bitDepthMode)
         assertEquals(24, defaults.pcmBitDepth)
         assertFalse("Soft limiter must default off so lossless exports stay bit-transparent", defaults.enableSoftLimiter)
         assertFalse("Normalize must default off so lossless exports stay bit-transparent", defaults.enableNormalize)
@@ -783,6 +796,142 @@ class AudioPipelineTest {
         assertEquals(1.25f, com.example.data.UserPreferences.clampDisplayScale(1.25f), 0f)
         assertEquals(2.0f, com.example.data.UserPreferences.clampDisplayScale(2.0f), 0f)
         assertEquals(2.0f, com.example.data.UserPreferences.clampDisplayScale(3.5f), 0f)
+    }
+
+    @Test
+    fun flacHeaderInspectorValidatesPureKotlin16And24BitOutput() = runTest {
+        val sampleRate = 48000
+        val channels = 2
+        val frames = 5000 // > blockSize (4096) to verify multi-frame + trailing block header
+
+        val pcm16 = writeSinePcm(tempFolder.newFile("ins_16.pcm"), sampleRate, channels, frames, 440.0, 0.5)
+        val flac16 = tempFolder.newFile("ins_16.flac")
+        AudioEncoder.encode(pcm16, flac16, OutputFormat.FLAC, sampleRate, channels, 0, pcmBitDepth = 16)
+        val info16 = com.example.audio.FlacHeaderInspector.inspect(flac16)
+        assertTrue("16-bit FLAC must pass strict header inspection", info16?.isStandardPlayable(16) == true)
+        assertEquals(sampleRate, info16?.sampleRate)
+        assertEquals(channels, info16?.channels)
+        assertEquals(frames.toLong(), info16?.totalSamples)
+        assertTrue((info16?.minBlockSize ?: 0) >= 16)
+
+        val floatFile = tempFolder.newFile("ins_24.f32")
+        val bb = ByteBuffer.allocate(frames * channels * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until frames * channels) {
+            bb.putFloat((sin(2.0 * PI * 440.0 * (i / channels) / sampleRate) * 0.4).toFloat())
+        }
+        floatFile.writeBytes(bb.array())
+        val flac24 = tempFolder.newFile("ins_24.flac")
+        AudioEncoder.encodeFromFloat(floatFile, flac24, OutputFormat.FLAC, sampleRate, channels, 0, pcmBitDepth = 24)
+        val info24 = com.example.audio.FlacHeaderInspector.inspect(flac24)
+        assertTrue("24-bit FLAC must pass strict header inspection", info24?.isStandardPlayable(24) == true)
+        assertEquals(24, info24?.bitsPerSample)
+        assertEquals(frames.toLong(), info24?.totalSamples)
+    }
+
+    @Test
+    fun followSourceBitDepthAndSurroundChannelModes() {
+        val base = AudioTrackItem(
+            id = "b", sourcePath = "", sourceFileName = "b.flac", containerTrackIndex = 0,
+            displayName = "B", codecLabel = "FLAC", mimeType = "audio/flac",
+            sampleRate = 48000, channelCount = 2, durationMs = 10_000L, bitrateKbps = 0, bitDepth = 16,
+        )
+        // Follow-source bit depth with no tracks defaults to 16-bit (pending)
+        val emptyBd = FormatSupport.resolveOutputBitDepth(
+            com.example.model.BitDepthMode.FOLLOW_SOURCE, 24, emptyList(), OutputFormat.FLAC,
+        )
+        assertEquals(16, emptyBd.resolvedBitDepth)
+        assertFalse(emptyBd.isDetected)
+
+        // 16-bit source -> 16-bit
+        val bd16 = FormatSupport.resolveOutputBitDepth(
+            com.example.model.BitDepthMode.FOLLOW_SOURCE, 24, listOf(base), OutputFormat.FLAC,
+        )
+        assertEquals(16, bd16.resolvedBitDepth)
+        assertFalse(bd16.wasAdjusted)
+
+        // Mixed 16 + 24 -> 24-bit
+        val bd24 = FormatSupport.resolveOutputBitDepth(
+            com.example.model.BitDepthMode.FOLLOW_SOURCE, 16, listOf(base, base.copy(id = "h", bitDepth = 24)), OutputFormat.FLAC,
+        )
+        assertEquals(24, bd24.resolvedBitDepth)
+        assertFalse(bd24.wasAdjusted)
+
+        // 32-bit float/int -> clamped to 24-bit with wasAdjusted=true
+        val bd32 = FormatSupport.resolveOutputBitDepth(
+            com.example.model.BitDepthMode.FOLLOW_SOURCE, 16, listOf(base.copy(bitDepth = 32)), OutputFormat.WAV,
+        )
+        assertEquals(24, bd32.resolvedBitDepth)
+        assertTrue(bd32.wasAdjusted)
+
+        // .1 and .0 surround channel modes
+        assertTrue(OutputFormat.FLAC.supportedChannelModes.containsAll(listOf(
+            com.example.model.ChannelMode.CH_2_1,
+            com.example.model.ChannelMode.CH_3_0,
+            com.example.model.ChannelMode.CH_4_0,
+            com.example.model.ChannelMode.CH_5_0,
+            com.example.model.ChannelMode.CH_5_1,
+            com.example.model.ChannelMode.CH_7_0,
+            com.example.model.ChannelMode.CH_7_1,
+        )))
+        assertTrue(OutputFormat.OPUS.supportedChannelModes.containsAll(listOf(
+            com.example.model.ChannelMode.CH_4_0,
+            com.example.model.ChannelMode.CH_5_0,
+            com.example.model.ChannelMode.CH_5_1,
+            com.example.model.ChannelMode.CH_7_1,
+        )))
+        assertFalse(OutputFormat.OPUS.supportedChannelModes.contains(com.example.model.ChannelMode.CH_2_1))
+        assertFalse(OutputFormat.OPUS.supportedChannelModes.contains(com.example.model.ChannelMode.CH_3_0))
+        assertFalse(OutputFormat.OPUS.supportedChannelModes.contains(com.example.model.ChannelMode.CH_7_0))
+
+        assertEquals(3, FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.CH_2_1, listOf(base), OutputFormat.WAV).resolvedChannels)
+        assertEquals(3, FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.CH_3_0, listOf(base), OutputFormat.FLAC).resolvedChannels)
+        assertEquals(4, FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.CH_4_0, listOf(base), OutputFormat.OPUS).resolvedChannels)
+        assertEquals(5, FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.CH_5_0, listOf(base), OutputFormat.FLAC).resolvedChannels)
+        assertEquals(6, FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.CH_5_1, listOf(base), OutputFormat.OPUS).resolvedChannels)
+        assertEquals(7, FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.CH_7_0, listOf(base), OutputFormat.M4A).resolvedChannels)
+        assertEquals(8, FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.CH_7_1, listOf(base), OutputFormat.FLAC).resolvedChannels)
+
+        // Exact layout names: 2.1 vs 3.0, and Opus 4.0 -> quad vs FLAC 4.0 -> 4.0
+        assertEquals("2.1", FormatSupport.channelLayoutNameFor(3, com.example.model.ChannelMode.CH_2_1, OutputFormat.FLAC))
+        assertEquals("3.0", FormatSupport.channelLayoutNameFor(3, com.example.model.ChannelMode.CH_3_0, OutputFormat.FLAC))
+        assertEquals("4.0", FormatSupport.channelLayoutNameFor(4, com.example.model.ChannelMode.CH_4_0, OutputFormat.FLAC))
+        assertEquals("quad", FormatSupport.channelLayoutNameFor(4, com.example.model.ChannelMode.CH_4_0, OutputFormat.OPUS))
+        assertEquals("quad", FormatSupport.channelLayoutNameFor(4, com.example.model.ChannelMode.CH_4_0, OutputFormat.OGG))
+        assertEquals("quad", FormatSupport.channelLayoutNameFor(4, com.example.model.ChannelMode.CH_4_0, OutputFormat.WEBM))
+        assertEquals("5.0", FormatSupport.channelLayoutNameFor(5, com.example.model.ChannelMode.CH_5_0, OutputFormat.OPUS))
+        assertEquals("7.0", FormatSupport.channelLayoutNameFor(7, com.example.model.ChannelMode.CH_7_0, OutputFormat.WAV))
+
+        // FFmpeg args honor explicit channelLayout for 3.0, quad (Opus), 5.0, 5.1, and 7.0
+        val flac30 = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.flac", OutputFormat.FLAC, 48000, 3, 0, 16, applyDitherFor16Bit = false, { true },
+            channelLayout = "3.0",
+        )!!.toList()
+        assertTrue(flac30.any { it.contains("channel_layouts=3.0") })
+
+        val opusQuad = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.opus", OutputFormat.OPUS, 48000, 4, 256, 16, applyDitherFor16Bit = false, { true },
+            channelLayout = "quad",
+        )!!.toList()
+        assertTrue(opusQuad.containsAll(listOf("-ac", "4", "-mapping_family", "1")))
+        assertTrue(opusQuad.any { it.contains("channel_layouts=quad") })
+
+        val flac50 = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.flac", OutputFormat.FLAC, 48000, 5, 0, 16, applyDitherFor16Bit = false, { true },
+            channelLayout = "5.0",
+        )!!.toList()
+        assertTrue(flac50.any { it.contains("channel_layouts=5.0") })
+
+        val wav70 = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.wav", OutputFormat.WAV, 48000, 7, 0, 16, applyDitherFor16Bit = false, { true },
+            channelLayout = "7.0",
+        )!!.toList()
+        assertTrue(wav70.any { it.contains("channel_layouts=7.0") })
+
+        val opus51 = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.opus", OutputFormat.OPUS, 48000, 6, 320, 16, applyDitherFor16Bit = false, { true },
+        )!!.toList()
+        assertTrue(opus51.containsAll(listOf("-ac", "6", "-mapping_family", "1")))
+        assertTrue(opus51.any { it.contains("channel_layouts=5.1") })
     }
 
     private fun writeSinePcm(

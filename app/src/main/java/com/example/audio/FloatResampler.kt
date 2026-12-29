@@ -22,7 +22,7 @@ class FloatResampler(
     private val halfTaps: Int = 16,
 ) {
     private val safeSrcCh = srcChannels.coerceAtLeast(1)
-    private val safeDstCh = dstChannels.coerceIn(1, 2)
+    private val safeDstCh = dstChannels.coerceIn(1, 8)
     private val step = srcRate.toDouble() / dstRate.toDouble()
 
     // Cutoff normalized to source Nyquist (1.0 = fs_src / 2).
@@ -176,8 +176,7 @@ class FloatResampler(
         val maxFrame = (buf.size / safeDstCh) - 1
         val windowDenom = halfTaps.toDouble()
 
-        var acc0 = 0.0
-        var acc1 = 0.0
+        val acc = DoubleArray(safeDstCh)
         var weightSum = 0.0
 
         for (k in -halfTaps + 1..halfTaps) {
@@ -199,16 +198,14 @@ class FloatResampler(
             weightSum += coeff
 
             val base = sampleIdx * safeDstCh
-            acc0 += buf[base] * coeff
-            if (safeDstCh == 2) {
-                acc1 += buf[base + 1] * coeff
+            for (c in 0 until safeDstCh) {
+                acc[c] += buf[base + c] * coeff
             }
         }
 
         val inv = if (weightSum != 0.0) 1.0 / weightSum else 0.0
-        dst[dstOffset] = (acc0 * inv).toFloat().coerceIn(-1f, 1f)
-        if (safeDstCh == 2) {
-            dst[dstOffset + 1] = (acc1 * inv).toFloat().coerceIn(-1f, 1f)
+        for (c in 0 until safeDstCh) {
+            dst[dstOffset + c] = (acc[c] * inv).toFloat().coerceIn(-1f, 1f)
         }
     }
 
@@ -233,6 +230,19 @@ class FloatResampler(
                     }
                 }
                 out[f] = mono.coerceIn(-1f, 1f)
+            } else if (safeDstCh > 2) {
+                val dstBase = f * safeDstCh
+                if (safeSrcCh == safeDstCh) {
+                    for (c in 0 until safeDstCh) out[dstBase + c] = input[b + c]
+                } else {
+                    val l = input[b]
+                    val r = if (safeSrcCh > 1) input[b + 1] else l
+                    out[dstBase] = l
+                    out[dstBase + 1] = r
+                    for (c in 2 until safeDstCh) {
+                        out[dstBase + c] = if (c < safeSrcCh) input[b + c] else 0f
+                    }
+                }
             } else {
                 when (safeSrcCh) {
                     1 -> {

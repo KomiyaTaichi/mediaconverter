@@ -43,6 +43,7 @@ object AudioEncoder {
         bitrateKbps: Int,
         pcmBitDepth: Int = 16,
         applyDitherFor16Bit: Boolean = false,
+        channelLayout: String? = null,
         onProgress: (Float) -> Unit = {},
     ): File {
         outputFile.parentFile?.mkdirs()
@@ -61,6 +62,7 @@ object AudioEncoder {
                     bitrateKbps = bitrateKbps,
                     pcmBitDepth = safeBitDepth,
                     applyDitherFor16Bit = applyDitherFor16Bit,
+                    channelLayout = channelLayout,
                     onProgress = onProgress,
                 )
             }.getOrDefault(false)
@@ -870,13 +872,10 @@ object AudioEncoder {
                 }
                 out.flush()
             }
-            // Verify fLaC magic header
-            val validMagic = FileInputStream(outputFile).use {
-                val m = ByteArray(4)
-                it.read(m) == 4 && String(m) == "fLaC"
-            }
-            if (!validMagic) {
-                throw IllegalStateException("FLAC encoder did not emit fLaC header")
+            // Verify RFC 9639 header, STREAMINFO fields, totalSamples, and audio frame sync
+            val flacInfo = FlacHeaderInspector.inspect(outputFile)
+            if (flacInfo?.isStandardPlayable(expectedBitDepth = 16) != true) {
+                throw IllegalStateException("FLAC encoder emitted invalid stream header: $flacInfo")
             }
             onProgress(1f)
         } finally {
@@ -904,15 +903,15 @@ object AudioEncoder {
         val inBuf = ByteArray(blockSize * inBytesPerFrame)
         val md5Scratch24 = if (bitsPerSample == 24) ByteArray(blockSize * channels * 3) else null
 
+        var frameNumber = 0L
+        var minFrameSize = Int.MAX_VALUE
+        var maxFrameSize = 0
+        var processedFrames = 0L
+
         BufferedOutputStream(FileOutputStream(outputFile), 64 * 1024).use { out ->
             // "fLaC" magic + last-metadata-block STREAMINFO placeholder (42 bytes total)
             out.write("fLaC".toByteArray())
             out.write(ByteArray(38))
-
-            var frameNumber = 0L
-            var minFrameSize = Int.MAX_VALUE
-            var maxFrameSize = 0
-            var processedFrames = 0L
 
             BufferedInputStream(FileInputStream(pcmFile), 64 * 1024).use { input ->
                 while (true) {
@@ -953,23 +952,24 @@ object AudioEncoder {
                 }
             }
             out.flush()
+        }
 
-            // Patch STREAMINFO metadata block at offset 4
-            val streamInfo = buildStreamInfo(
-                minBlockSize = min(blockSize, totalFrames.toInt().coerceAtLeast(1)),
-                maxBlockSize = blockSize,
-                minFrameSize = if (minFrameSize == Int.MAX_VALUE) 0 else minFrameSize,
-                maxFrameSize = maxFrameSize,
-                sampleRate = sampleRate,
-                channels = channels,
-                bitsPerSample = bitsPerSample,
-                totalSamples = totalFrames,
-                md5Digest = md5.digest(),
-            )
-            RandomAccessFile(outputFile, "rw").use { raf ->
-                raf.seek(4)
-                raf.write(streamInfo)
-            }
+        // Patch STREAMINFO metadata block at offset 4 after output stream is fully closed
+        val safeMinBlock = min(blockSize, processedFrames.toInt().coerceAtLeast(16))
+        val streamInfo = buildStreamInfo(
+            minBlockSize = safeMinBlock,
+            maxBlockSize = blockSize,
+            minFrameSize = if (minFrameSize == Int.MAX_VALUE) 0 else minFrameSize,
+            maxFrameSize = maxFrameSize,
+            sampleRate = sampleRate,
+            channels = channels,
+            bitsPerSample = bitsPerSample,
+            totalSamples = processedFrames,
+            md5Digest = md5.digest(),
+        )
+        RandomAccessFile(outputFile, "rw").use { raf ->
+            raf.seek(4)
+            raf.write(streamInfo)
         }
         onProgress(1f)
     }
@@ -1351,14 +1351,14 @@ object AudioEncoder {
         val samples24 = IntArray(blockSize * channels)
         val md5Buf = ByteArray(blockSize * channels * 3)
 
+        var frameNumber = 0L
+        var minFrameSize = Int.MAX_VALUE
+        var maxFrameSize = 0
+        var processedFrames = 0L
+
         BufferedOutputStream(FileOutputStream(outputFile), 64 * 1024).use { out ->
             out.write("fLaC".toByteArray())
             out.write(ByteArray(38))
-
-            var frameNumber = 0L
-            var minFrameSize = Int.MAX_VALUE
-            var maxFrameSize = 0
-            var processedFrames = 0L
 
             BufferedInputStream(FileInputStream(floatPcmFile), 64 * 1024).use { input ->
                 while (true) {
@@ -1396,22 +1396,23 @@ object AudioEncoder {
                 }
             }
             out.flush()
+        }
 
-            val streamInfo = buildStreamInfo(
-                minBlockSize = min(blockSize, totalFrames.toInt().coerceAtLeast(1)),
-                maxBlockSize = blockSize,
-                minFrameSize = if (minFrameSize == Int.MAX_VALUE) 0 else minFrameSize,
-                maxFrameSize = maxFrameSize,
-                sampleRate = sampleRate,
-                channels = channels,
-                bitsPerSample = 24,
-                totalSamples = totalFrames,
-                md5Digest = md5.digest(),
-            )
-            RandomAccessFile(outputFile, "rw").use { raf ->
-                raf.seek(4)
-                raf.write(streamInfo)
-            }
+        val safeMinBlock = min(blockSize, processedFrames.toInt().coerceAtLeast(16))
+        val streamInfo = buildStreamInfo(
+            minBlockSize = safeMinBlock,
+            maxBlockSize = blockSize,
+            minFrameSize = if (minFrameSize == Int.MAX_VALUE) 0 else minFrameSize,
+            maxFrameSize = maxFrameSize,
+            sampleRate = sampleRate,
+            channels = channels,
+            bitsPerSample = 24,
+            totalSamples = processedFrames,
+            md5Digest = md5.digest(),
+        )
+        RandomAccessFile(outputFile, "rw").use { raf ->
+            raf.seek(4)
+            raf.write(streamInfo)
         }
         onProgress(1f)
     }

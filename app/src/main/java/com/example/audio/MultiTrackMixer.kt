@@ -173,7 +173,7 @@ object MultiTrackMixer {
                                         }
                                         mixBuf[dstFrameOffset + f] += s * lg
                                     }
-                                } else {
+                                } else if (channels == 2) {
                                     for (f in 0 until framesRead) {
                                         val l: Float
                                         val r: Float
@@ -187,6 +187,26 @@ object MultiTrackMixer {
                                         val dst = (dstFrameOffset + f) * 2
                                         mixBuf[dst] += l
                                         mixBuf[dst + 1] += r
+                                    }
+                                } else {
+                                    val g = src.track.gain.coerceIn(0f, 2f)
+                                    val frameBytes = channels * bytesPerSample
+                                    for (f in 0 until framesRead) {
+                                        val srcBase = f * frameBytes
+                                        val dstBase = (dstFrameOffset + f) * channels
+                                        for (c in 0 until channels) {
+                                            val sample = if (src.isFloatPcm) {
+                                                bb.getFloat(srcBase + c * 4)
+                                            } else {
+                                                bb.getShort(srcBase + c * 2).toFloat() / 32768f
+                                            }
+                                            val gain = when (c) {
+                                                0 -> lg
+                                                1 -> rg
+                                                else -> g
+                                            }
+                                            mixBuf[dstBase + c] += sample * gain
+                                        }
                                     }
                                 }
                             }
@@ -268,7 +288,7 @@ object MultiTrackMixer {
                                         val a = abs(v)
                                         if (a > maxPeak) maxPeak = a
                                         outByteBuf.putFloat(v)
-                                    } else {
+                                    } else if (channels == 2) {
                                         val rawL: Float
                                         val rawR: Float
                                         if (src.isFloatPcm) {
@@ -286,6 +306,25 @@ object MultiTrackMixer {
                                         if (ar > maxPeak) maxPeak = ar
                                         outByteBuf.putFloat(l)
                                         outByteBuf.putFloat(r)
+                                    } else {
+                                        val frameBytes = channels * bytesPerSample
+                                        val srcBase = f * frameBytes
+                                        for (c in 0 until channels) {
+                                            val raw = if (src.isFloatPcm) {
+                                                bb.getFloat(srcBase + c * 4)
+                                            } else {
+                                                bb.getShort(srcBase + c * 2).toFloat() / 32768f
+                                            }
+                                            val gain = when (c) {
+                                                0 -> lg
+                                                1 -> rg
+                                                else -> g
+                                            }
+                                            val v = (raw * gain * env).let { if (it.isFinite()) it else 0f }
+                                            val a = abs(v)
+                                            if (a > maxPeak) maxPeak = a
+                                            outByteBuf.putFloat(v)
+                                        }
                                     }
                                 }
                                 outByteBuf.flip()

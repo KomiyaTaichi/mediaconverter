@@ -209,6 +209,16 @@ object FfmpegEngine {
                 } else {
                     label
                 }
+                val props = stream.allProperties
+                val rawBits = props?.optInt("bits_per_raw_sample", 0) ?: 0
+                val sampleBits = props?.optInt("bits_per_sample", 0) ?: 0
+                val sampleFmt = stream.sampleFormat.orEmpty().lowercase()
+                val detectedBitDepth = when {
+                    rawBits >= 24 || sampleBits >= 24 -> rawBits.coerceAtLeast(sampleBits).coerceAtMost(32)
+                    sampleFmt.contains("flt") || sampleFmt.contains("dbl") || sampleFmt.contains("s32") -> 32
+                    sampleFmt.contains("s24") -> 24
+                    else -> 16
+                }
                 AudioTrackItem(
                     id = java.util.UUID.randomUUID().toString(),
                     sourcePath = filePath,
@@ -222,6 +232,7 @@ object FfmpegEngine {
                     channelCount = channels,
                     durationMs = streamDurMs,
                     bitrateKbps = bitrateKbps,
+                    bitDepth = detectedBitDepth,
                     language = lang,
                     accentIndex = startAccentIndex + idx,
                     isLoadingWaveform = true,
@@ -266,8 +277,19 @@ object FfmpegEngine {
             "-map", mapArg,
             "-vn", "-sn", "-dn",
         )
+        val filterParts = mutableListOf<String>()
         if (needsResample) {
-            argList += listOf("-af", buildResampleFilter(targetSampleRate, useSoxr = hasSoxr()))
+            filterParts += buildResampleFilter(targetSampleRate, useSoxr = hasSoxr())
+        }
+        if (needsChannelChange && targetChannels > 2) {
+            FormatSupport.channelLayoutNameFor(targetChannels)?.let { layout ->
+                filterParts += "aformat=channel_layouts=$layout"
+            }
+        }
+        if (filterParts.isNotEmpty()) {
+            argList += listOf("-af", filterParts.joinToString(","))
+        }
+        if (needsResample) {
             argList += listOf("-ar", targetSampleRate.toString())
         }
         if (needsChannelChange) {
@@ -318,6 +340,7 @@ object FfmpegEngine {
         bitrateKbps: Int,
         pcmBitDepth: Int,
         applyDitherFor16Bit: Boolean,
+        channelLayout: String? = null,
         onProgress: (Float) -> Unit = {},
     ): Boolean {
         if (!isAvailable()) return false
@@ -337,13 +360,61 @@ object FfmpegEngine {
             pcmBitDepth = safeBitDepth,
             applyDitherFor16Bit = applyDitherFor16Bit,
             encoderCheck = ::hasEncoder,
+            channelLayout = channelLayout,
         ) ?: return false
 
         outputFile.parentFile?.mkdirs()
         if (outputFile.exists()) outputFile.delete()
 
+        // For 24-bit FLAC from 32-bit float PCM, stage through a genuine pcm_s24le WAV so FFmpeg's
+        // FLAC encoder always writes exact 24-bit STREAMINFO (never an unplayable 32-bit FLAC).
+        if (format == OutputFormat.FLAC && safeBitDepth == 24) {
+            if (!hasEncoder("flac")) return false
+            val tempWav = File(outputFile.parentFile, ".tmp_flac24_${System.nanoTime()}.wav")
+            try {
+                val wavArgs = mutableListOf(
+                    "-y", "-hide_banner", "-nostdin", "-loglevel", "error",
+                    "-f", "f32le",
+                    "-ar", sampleRate.toString(),
+                    "-ac", channels.toString(),
+                    "-i", floatPcmFile.absolutePath,
+                )
+                val resolvedLayout = channelLayout ?: FormatSupport.channelLayoutNameFor(channels, format = format)
+                if (channels > 2 && resolvedLayout != null) {
+                    wavArgs += listOf("-af", "aformat=channel_layouts=$resolvedLayout")
+                }
+                wavArgs += listOf("-c:a", "pcm_s24le", "-f", "wav", tempWav.absolutePath)
+                val wavOk = executeAsync(wavArgs.toTypedArray(), durationMs) { p -> onProgress(p * 0.45f) }
+                if (!wavOk || !tempWav.exists() || tempWav.length() < 44L) {
+                    return false
+                }
+                val flacArgs = arrayOf(
+                    "-y", "-hide_banner", "-nostdin", "-loglevel", "error",
+                    "-i", tempWav.absolutePath,
+                    "-vn", "-sn", "-dn",
+                    "-c:a", "flac",
+                    "-compression_level", "8",
+                    "-f", "flac",
+                    outputFile.absolutePath,
+                )
+                val flacOk = executeAsync(flacArgs, durationMs) { p -> onProgress(0.45f + p * 0.55f) }
+                if (!flacOk || !verifyFlacOutput(outputFile, expectedBitDepth = 24)) {
+                    outputFile.delete()
+                    return false
+                }
+                onProgress(1f)
+                return true
+            } finally {
+                tempWav.delete()
+            }
+        }
+
         val ok = executeAsync(args, durationMs, onProgress)
         if (!ok || !outputFile.exists() || outputFile.length() < 16L) {
+            outputFile.delete()
+            return false
+        }
+        if (format == OutputFormat.FLAC && !verifyFlacOutput(outputFile, expectedBitDepth = safeBitDepth)) {
             outputFile.delete()
             return false
         }
@@ -363,6 +434,7 @@ object FfmpegEngine {
         targetSampleRate: Int,
         targetChannels: Int,
         targetBitDepth: Int,
+        channelLayout: String? = null,
         onProgress: (Float) -> Unit = {},
     ): Boolean {
         if (!isAvailable() || !format.isLossless) return false
@@ -370,7 +442,7 @@ object FfmpegEngine {
         if (!srcFile.exists() || srcFile.length() == 0L) return false
         val mapArg = resolveAudioMapArg(track) ?: return false
 
-        val srcBitDepth = probeSourceBitDepth(track.sourcePath)
+        val srcBitDepth = if (track.bitDepth > 0) track.bitDepth else probeSourceBitDepth(track.sourcePath)
         val safeBitDepth = if (targetBitDepth == 24) 24 else 16
         val needsResample = track.sampleRate > 0 && track.sampleRate != targetSampleRate
         val needsChannelChange = track.channelCount > 0 && track.channelCount != targetChannels
@@ -388,17 +460,164 @@ object FfmpegEngine {
             needsChannelChange = needsChannelChange,
             applyDitherFor16Bit = applyDither,
             useSoxr = hasSoxr(),
+            channelLayout = channelLayout,
         )
 
         outputFile.parentFile?.mkdirs()
         if (outputFile.exists()) outputFile.delete()
         val durationMs = track.durationMs.coerceAtLeast(1L)
+
+        // For 24-bit FLAC from non-24-bit sources (e.g. 32-bit int/float or lossy fltp), stage via
+        // pcm_s24le WAV so FFmpeg cannot emit an unplayable 32-bit FLAC stream.
+        if (format == OutputFormat.FLAC && safeBitDepth == 24 && srcBitDepth != 24) {
+            return encodeDirectFlacViaWav(
+                inputPath = track.sourcePath,
+                mapArg = mapArg,
+                outputFile = outputFile,
+                targetSampleRate = targetSampleRate,
+                targetChannels = targetChannels,
+                targetBitDepth = 24,
+                needsResample = needsResample,
+                needsChannelChange = needsChannelChange,
+                applyDitherFor16Bit = false,
+                useSoxr = hasSoxr(),
+                durationMs = durationMs,
+                channelLayout = channelLayout,
+                onProgress = onProgress,
+            )
+        }
+
         val ok = executeAsync(args, durationMs, onProgress)
         if (!ok || !outputFile.exists() || outputFile.length() < 44L) {
             outputFile.delete()
             return false
         }
+        if (format == OutputFormat.FLAC && !verifyFlacOutput(outputFile, expectedBitDepth = safeBitDepth)) {
+            outputFile.delete()
+            // Retry via guaranteed integer PCM WAV -> FLAC before falling back to Kotlin encoder
+            return encodeDirectFlacViaWav(
+                inputPath = track.sourcePath,
+                mapArg = mapArg,
+                outputFile = outputFile,
+                targetSampleRate = targetSampleRate,
+                targetChannels = targetChannels,
+                targetBitDepth = safeBitDepth,
+                needsResample = needsResample,
+                needsChannelChange = needsChannelChange,
+                applyDitherFor16Bit = applyDither,
+                useSoxr = hasSoxr(),
+                durationMs = durationMs,
+                channelLayout = channelLayout,
+                onProgress = onProgress,
+            )
+        }
         onProgress(1f)
+        return true
+    }
+
+    private suspend fun encodeDirectFlacViaWav(
+        inputPath: String,
+        mapArg: String,
+        outputFile: File,
+        targetSampleRate: Int,
+        targetChannels: Int,
+        targetBitDepth: Int,
+        needsResample: Boolean,
+        needsChannelChange: Boolean,
+        applyDitherFor16Bit: Boolean,
+        useSoxr: Boolean,
+        durationMs: Long,
+        channelLayout: String? = null,
+        onProgress: (Float) -> Unit,
+    ): Boolean {
+        if (!hasEncoder("flac")) return false
+        val safeBitDepth = if (targetBitDepth == 24) 24 else 16
+        val tempWav = File(outputFile.parentFile, ".tmp_flac_direct_${System.nanoTime()}.wav")
+        try {
+            val wavArgs = buildDirectLosslessArgs(
+                inputPath = inputPath,
+                mapArg = mapArg,
+                outputPath = tempWav.absolutePath,
+                format = OutputFormat.WAV,
+                targetSampleRate = targetSampleRate,
+                targetChannels = targetChannels,
+                targetBitDepth = safeBitDepth,
+                needsResample = needsResample,
+                needsChannelChange = needsChannelChange,
+                applyDitherFor16Bit = applyDitherFor16Bit,
+                useSoxr = useSoxr,
+                channelLayout = channelLayout,
+            )
+            val wavOk = executeAsync(wavArgs, durationMs) { p -> onProgress(p * 0.45f) }
+            if (!wavOk || !tempWav.exists() || tempWav.length() < 44L) {
+                return false
+            }
+            val flacArgs = arrayOf(
+                "-y", "-hide_banner", "-nostdin", "-loglevel", "error",
+                "-i", tempWav.absolutePath,
+                "-vn", "-sn", "-dn",
+                "-c:a", "flac",
+                "-compression_level", "8",
+                "-f", "flac",
+                outputFile.absolutePath,
+            )
+            val flacOk = executeAsync(flacArgs, durationMs) { p -> onProgress(0.45f + p * 0.55f) }
+            if (!flacOk || !verifyFlacOutput(outputFile, expectedBitDepth = safeBitDepth)) {
+                outputFile.delete()
+                return false
+            }
+            onProgress(1f)
+            return true
+        } finally {
+            tempWav.delete()
+        }
+    }
+
+    private fun verifyFlacOutput(outputFile: File, expectedBitDepth: Int): Boolean {
+        val info = FlacHeaderInspector.inspect(outputFile)
+        val valid = info?.isStandardPlayable(expectedBitDepth = expectedBitDepth) == true
+        if (!valid) {
+            runCatching {
+                android.util.Log.e(
+                    "FfmpegEngine",
+                    "Invalid FLAC output rejected: expectedBps=$expectedBitDepth info=$info size=${outputFile.length()}",
+                )
+            }
+        }
+        return valid
+    }
+
+    /**
+     * Decodes an audio file (e.g., 24-bit or high-res FLAC rejected by legacy MediaPlayer) into a
+     * universally playable 16-bit PCM WAV (<= 48 kHz, <= 2ch) for in-app preview with full seek support.
+     */
+    suspend fun decodeToPlayableWav16(
+        inputFile: File,
+        outputWavFile: File,
+        durationMs: Long,
+    ): Boolean {
+        if (!isAvailable() || !inputFile.exists() || inputFile.length() == 0L) return false
+        outputWavFile.parentFile?.mkdirs()
+        if (outputWavFile.exists()) outputWavFile.delete()
+
+        val flacInfo = FlacHeaderInspector.inspect(inputFile)
+        val srcRate = flacInfo?.sampleRate ?: 48000
+        val outRate = if (srcRate > 48000) 48000 else srcRate.coerceAtLeast(8000)
+        val args = mutableListOf(
+            "-y", "-hide_banner", "-nostdin", "-loglevel", "error",
+            "-i", inputFile.absolutePath,
+            "-vn", "-sn", "-dn",
+            "-ar", outRate.toString(),
+            "-ac", "2",
+            "-c:a", "pcm_s16le",
+            "-f", "wav",
+            outputWavFile.absolutePath,
+        )
+        val ok = executeAsync(args.toTypedArray(), durationMs.coerceAtLeast(1L)) {}
+        if (!ok || !outputWavFile.exists() || outputWavFile.length() <= 44L) {
+            outputWavFile.delete()
+            return false
+        }
         return true
     }
 
@@ -414,6 +633,7 @@ object FfmpegEngine {
         needsChannelChange: Boolean,
         applyDitherFor16Bit: Boolean,
         useSoxr: Boolean,
+        channelLayout: String? = null,
     ): Array<String> {
         val safeBitDepth = if (targetBitDepth == 24) 24 else 16
         val args = mutableListOf(
@@ -428,6 +648,12 @@ object FfmpegEngine {
         val filterParts = mutableListOf<String>()
         if (needsResample) {
             filterParts += buildResampleFilter(targetSampleRate, useSoxr)
+        }
+        if (needsChannelChange && targetChannels > 2) {
+            val resolvedLayout = channelLayout ?: FormatSupport.channelLayoutNameFor(targetChannels, format = format)
+            resolvedLayout?.let { layout ->
+                filterParts += "aformat=channel_layouts=$layout"
+            }
         }
         if (safeBitDepth == 16 && applyDitherFor16Bit) {
             filterParts += "aresample=osf=s16:dither_method=triangular"
@@ -481,8 +707,9 @@ object FfmpegEngine {
         pcmBitDepth: Int,
         applyDitherFor16Bit: Boolean,
         encoderCheck: (String) -> Boolean,
+        channelLayout: String? = null,
     ): Array<String>? {
-        val safeChannels = channels.coerceIn(1, format.maxChannels.coerceIn(1, 2))
+        val safeChannels = channels.coerceIn(1, format.maxChannels.coerceIn(1, 8))
         val safeBitDepth = if (pcmBitDepth == 24) 24 else 16
         val base = mutableListOf(
             "-y",
@@ -500,13 +727,25 @@ object FfmpegEngine {
         } else {
             null
         }
+        val surroundLayout = if (safeChannels > 2) {
+            val resolvedLayout = channelLayout ?: FormatSupport.channelLayoutNameFor(safeChannels, format = format)
+            resolvedLayout?.let { "aformat=channel_layouts=$it" }
+        } else {
+            null
+        }
+
+        fun appendAf(vararg parts: String?) {
+            val joined = parts.filterNotNull().filter { it.isNotBlank() }.joinToString(",")
+            if (joined.isNotEmpty()) base += listOf("-af", joined)
+        }
 
         when (format) {
             OutputFormat.WAV -> {
                 if (safeBitDepth == 24) {
+                    appendAf(surroundLayout)
                     base += listOf("-c:a", "pcm_s24le")
                 } else {
-                    if (ditherFilter != null) base += listOf("-af", ditherFilter)
+                    appendAf(surroundLayout, ditherFilter)
                     base += listOf("-c:a", "pcm_s16le")
                 }
                 base += listOf("-f", "wav")
@@ -514,9 +753,10 @@ object FfmpegEngine {
 
             OutputFormat.AIFF -> {
                 if (safeBitDepth == 24) {
+                    appendAf(surroundLayout)
                     base += listOf("-c:a", "pcm_s24be")
                 } else {
-                    if (ditherFilter != null) base += listOf("-af", ditherFilter)
+                    appendAf(surroundLayout, ditherFilter)
                     base += listOf("-c:a", "pcm_s16be")
                 }
                 base += listOf("-f", "aiff")
@@ -524,11 +764,11 @@ object FfmpegEngine {
 
             OutputFormat.FLAC -> {
                 if (!encoderCheck("flac")) return null
+                appendAf(surroundLayout, if (safeBitDepth == 16) ditherFilter else null)
                 base += listOf("-c:a", "flac", "-compression_level", "8")
                 if (safeBitDepth == 24) {
                     base += listOf("-sample_fmt", "s32", "-bits_per_raw_sample", "24")
                 } else {
-                    if (ditherFilter != null) base += listOf("-af", ditherFilter)
                     base += listOf("-sample_fmt", "s16")
                 }
                 base += listOf("-f", "flac")
@@ -552,6 +792,7 @@ object FfmpegEngine {
             OutputFormat.M4A -> {
                 if (!encoderCheck("aac")) return null
                 val br = bitrateKbps.coerceIn(64, 512)
+                appendAf(surroundLayout)
                 base += listOf(
                     "-c:a", "aac",
                     "-profile:a", "aac_low",
@@ -565,6 +806,7 @@ object FfmpegEngine {
             OutputFormat.MP4 -> {
                 if (!encoderCheck("aac")) return null
                 val br = bitrateKbps.coerceIn(64, 512)
+                appendAf(surroundLayout)
                 base += listOf(
                     "-c:a", "aac",
                     "-profile:a", "aac_low",
@@ -578,6 +820,7 @@ object FfmpegEngine {
             OutputFormat.AAC -> {
                 if (!encoderCheck("aac")) return null
                 val br = bitrateKbps.coerceIn(64, 512)
+                appendAf(surroundLayout)
                 base += listOf(
                     "-c:a", "aac",
                     "-profile:a", "aac_low",
@@ -602,6 +845,7 @@ object FfmpegEngine {
             OutputFormat.OPUS -> {
                 if (!encoderCheck("libopus")) return null
                 val br = bitrateKbps.coerceIn(16, 510)
+                appendAf(surroundLayout)
                 base += listOf(
                     "-c:a", "libopus",
                     "-ar", coerceOpusRate(sampleRate).toString(),
@@ -610,13 +854,15 @@ object FfmpegEngine {
                     "-vbr", "on",
                     "-compression_level", "10",
                     "-application", "audio",
-                    "-f", "opus",
                 )
+                if (safeChannels > 2) base += listOf("-mapping_family", "1")
+                base += listOf("-f", "opus")
             }
 
             OutputFormat.OGG -> {
                 if (!encoderCheck("libopus")) return null
                 val br = bitrateKbps.coerceIn(16, 510)
+                appendAf(surroundLayout)
                 base += listOf(
                     "-c:a", "libopus",
                     "-ar", coerceOpusRate(sampleRate).toString(),
@@ -625,13 +871,15 @@ object FfmpegEngine {
                     "-vbr", "on",
                     "-compression_level", "10",
                     "-application", "audio",
-                    "-f", "ogg",
                 )
+                if (safeChannels > 2) base += listOf("-mapping_family", "1")
+                base += listOf("-f", "ogg")
             }
 
             OutputFormat.WEBM -> {
                 if (!encoderCheck("libopus")) return null
                 val br = bitrateKbps.coerceIn(16, 510)
+                appendAf(surroundLayout)
                 base += listOf(
                     "-c:a", "libopus",
                     "-ar", coerceOpusRate(sampleRate).toString(),
@@ -640,8 +888,9 @@ object FfmpegEngine {
                     "-vbr", "on",
                     "-compression_level", "10",
                     "-application", "audio",
-                    "-f", "webm",
                 )
+                if (safeChannels > 2) base += listOf("-mapping_family", "1")
+                base += listOf("-f", "webm")
             }
 
             OutputFormat.AMR_WB -> {

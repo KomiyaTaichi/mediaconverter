@@ -21,6 +21,7 @@ import com.example.data.OpusMixDatabase
 import com.example.data.ThemeMode
 import com.example.data.UserPreferences
 import com.example.model.AudioTrackItem
+import com.example.model.BitDepthMode
 import com.example.model.ChannelMode
 import com.example.model.ConversionProgress
 import com.example.model.ConversionStage
@@ -87,6 +88,14 @@ data class OpusMixUiState(
         get() = FormatSupport.resolveOutputSampleRate(
             exportSettings.sampleRateMode,
             exportSettings.sampleRate,
+            activeMixTracks(),
+            exportSettings.format ?: OutputFormat.M4A,
+        )
+
+    val bitDepthResolution: FormatSupport.BitDepthResolution
+        get() = FormatSupport.resolveOutputBitDepth(
+            exportSettings.bitDepthMode,
+            exportSettings.pcmBitDepth,
             activeMixTracks(),
             exportSettings.format ?: OutputFormat.M4A,
         )
@@ -390,11 +399,23 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
                 old.sampleRate
             }
             val newBitrate = if (format.isLossless) 0 else format.defaultBitrateKbps
-            val newBitDepth = format.supportedBitDepths.maxOrNull() ?: old.pcmBitDepth
+            val newBitDepth = if (old.bitDepthMode == BitDepthMode.FIXED && old.pcmBitDepth in format.supportedBitDepths) {
+                old.pcmBitDepth
+            } else {
+                format.supportedBitDepths.minOrNull() ?: old.pcmBitDepth
+            }
+            val newChannelMode = if (old.channelMode in format.supportedChannelModes) {
+                old.channelMode
+            } else if (ChannelMode.FOLLOW_SOURCE in format.supportedChannelModes) {
+                ChannelMode.FOLLOW_SOURCE
+            } else {
+                format.supportedChannelModes.firstOrNull() ?: ChannelMode.MONO
+            }
             state.copy(
                 exportSettings = old.copy(
                     format = format,
                     sampleRate = coercedRate,
+                    channelMode = newChannelMode,
                     bitrateKbps = newBitrate,
                     pcmBitDepth = newBitDepth,
                 ),
@@ -435,9 +456,26 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(exportSettings = it.exportSettings.copy(bitrateKbps = bitrateKbps)) }
     }
 
+    fun updateBitDepthFollowSource() {
+        _uiState.update { state ->
+            state.copy(
+                exportSettings = state.exportSettings.copy(
+                    bitDepthMode = BitDepthMode.FOLLOW_SOURCE,
+                ),
+            )
+        }
+    }
+
     fun updatePcmBitDepth(bitDepth: Int) {
         val safe = if (bitDepth == 24) 24 else 16
-        _uiState.update { it.copy(exportSettings = it.exportSettings.copy(pcmBitDepth = safe)) }
+        _uiState.update {
+            it.copy(
+                exportSettings = it.exportSettings.copy(
+                    bitDepthMode = BitDepthMode.FIXED,
+                    pcmBitDepth = safe,
+                ),
+            )
+        }
     }
 
     fun updateSoftLimiter(enabled: Boolean) {

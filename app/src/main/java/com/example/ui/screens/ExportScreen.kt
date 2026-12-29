@@ -76,6 +76,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.example.R
 import com.example.audio.FormatSupport
+import com.example.model.BitDepthMode
 import com.example.model.ChannelMode
 import com.example.model.MergeMode
 import com.example.model.OutputFormat
@@ -92,6 +93,7 @@ fun ExportScreen(
     onSampleRateChange: (Int) -> Unit,
     onChannelModeChange: (ChannelMode) -> Unit,
     onBitrateChange: (Int) -> Unit,
+    onBitDepthFollowSource: () -> Unit,
     onBitDepthChange: (Int) -> Unit,
     onSoftLimiterChange: (Boolean) -> Unit,
     onNormalizeChange: (Boolean) -> Unit,
@@ -107,12 +109,14 @@ fun ExportScreen(
     val supportedSampleRates = selectedFormat?.let { FormatSupport.supportedSampleRatesFor(it) }.orEmpty()
     val channelResolution = uiState.channelResolution
     val sampleRateResolution = uiState.sampleRateResolution
+    val bitDepthResolution = uiState.bitDepthResolution
     val estimatedMs = uiState.estimatedDurationMs
     val estimatedBytes = FormatSupport.estimateOutputBytes(
         settings = settings,
         durationMs = estimatedMs,
         resolvedChannels = channelResolution.resolvedChannels,
         resolvedSampleRate = sampleRateResolution.resolvedSampleRate,
+        resolvedBitDepth = bitDepthResolution.resolvedBitDepth,
     )
     val defaultFallbackName = stringResource(R.string.default_output_filename)
     val previewName = selectedFormat?.let {
@@ -491,42 +495,51 @@ fun ExportScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            FilterChip(
-                                                selected = settings.channelMode == ChannelMode.FOLLOW_SOURCE,
-                                                onClick = { onChannelModeChange(ChannelMode.FOLLOW_SOURCE) },
-                                                label = { Text(stringResource(R.string.export_channel_follow_source)) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                ),
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("channel_follow_source_chip"),
-                                            )
-                                            FilterChip(
-                                                selected = settings.channelMode == ChannelMode.STEREO,
-                                                onClick = { onChannelModeChange(ChannelMode.STEREO) },
-                                                label = { Text(stringResource(R.string.export_channel_stereo)) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                ),
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("channel_stereo_chip"),
-                                            )
-                                            FilterChip(
-                                                selected = settings.channelMode == ChannelMode.MONO,
-                                                onClick = { onChannelModeChange(ChannelMode.MONO) },
-                                                label = { Text(stringResource(R.string.export_channel_mono)) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                ),
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("channel_mono_chip"),
-                                            )
+                                            fmt.supportedChannelModes.forEach { mode ->
+                                                val (labelRes, tag) = when (mode) {
+                                                    ChannelMode.FOLLOW_SOURCE ->
+                                                        R.string.export_channel_follow_source to "channel_follow_source_chip"
+                                                    ChannelMode.STEREO ->
+                                                        R.string.export_channel_stereo to "channel_stereo_chip"
+                                                    ChannelMode.MONO ->
+                                                        R.string.export_channel_mono to "channel_mono_chip"
+                                                    ChannelMode.CH_2_1 ->
+                                                        R.string.export_channel_2_1 to "channel_2_1_chip"
+                                                    ChannelMode.CH_3_0 ->
+                                                        R.string.export_channel_3_0 to "channel_3_0_chip"
+                                                    ChannelMode.CH_4_0 ->
+                                                        R.string.export_channel_4_0 to "channel_4_0_chip"
+                                                    ChannelMode.CH_5_0 ->
+                                                        R.string.export_channel_5_0 to "channel_5_0_chip"
+                                                    ChannelMode.CH_5_1 ->
+                                                        R.string.export_channel_5_1 to "channel_5_1_chip"
+                                                    ChannelMode.CH_7_0 ->
+                                                        R.string.export_channel_7_0 to "channel_7_0_chip"
+                                                    ChannelMode.CH_7_1 ->
+                                                        R.string.export_channel_7_1 to "channel_7_1_chip"
+                                                }
+                                                val isPrimary = mode == ChannelMode.FOLLOW_SOURCE
+                                                FilterChip(
+                                                    selected = settings.channelMode == mode,
+                                                    onClick = { onChannelModeChange(mode) },
+                                                    label = { Text(stringResource(labelRes)) },
+                                                    colors = FilterChipDefaults.filterChipColors(
+                                                        selectedContainerColor = if (isPrimary) {
+                                                            MaterialTheme.colorScheme.primaryContainer
+                                                        } else {
+                                                            MaterialTheme.colorScheme.secondaryContainer
+                                                        },
+                                                        selectedLabelColor = if (isPrimary) {
+                                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                                        },
+                                                    ),
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag(tag),
+                                                )
+                                            }
                                         }
                                         if (settings.channelMode == ChannelMode.FOLLOW_SOURCE) {
                                             val detailText = when {
@@ -539,10 +552,16 @@ fun ExportScreen(
                                                         channelResolution.resolvedChannels,
                                                     )
                                                 else -> {
-                                                    val chName = if (channelResolution.resolvedChannels == 1) {
-                                                        stringResource(R.string.label_mono_short)
-                                                    } else {
-                                                        stringResource(R.string.label_stereo_short)
+                                                    val chName = when (channelResolution.resolvedChannels) {
+                                                        1 -> stringResource(R.string.label_mono_short)
+                                                        2 -> stringResource(R.string.label_stereo_short)
+                                                        3 -> stringResource(R.string.label_surround_2_1)
+                                                        4 -> stringResource(R.string.label_surround_4_0)
+                                                        5 -> stringResource(R.string.label_surround_5_0)
+                                                        6 -> stringResource(R.string.label_surround_5_1)
+                                                        7 -> stringResource(R.string.label_surround_7_0)
+                                                        8 -> stringResource(R.string.label_surround_7_1)
+                                                        else -> "${channelResolution.resolvedChannels}ch"
                                                     }
                                                     stringResource(
                                                         R.string.export_channel_follow_resolved,
@@ -596,11 +615,7 @@ fun ExportScreen(
 
                                 // Bit Depth & lossless equivalent bitrate (WAV / FLAC / AIFF)
                                 if (showBitDepth) {
-                                    val activeBitDepth = if (settings.pcmBitDepth in fmt.supportedBitDepths) {
-                                        settings.pcmBitDepth
-                                    } else {
-                                        fmt.supportedBitDepths.first()
-                                    }
+                                    val activeBitDepth = bitDepthResolution.resolvedBitDepth
                                     val eqBitrate = FormatSupport.losslessBitrateKbps(
                                         sampleRate = sampleRateResolution.resolvedSampleRate,
                                         channels = channelResolution.resolvedChannels,
@@ -616,9 +631,22 @@ fun ExportScreen(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
+                                            FilterChip(
+                                                selected = settings.bitDepthMode == BitDepthMode.FOLLOW_SOURCE,
+                                                onClick = onBitDepthFollowSource,
+                                                label = { Text(stringResource(R.string.export_bit_depth_follow_source)) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                ),
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("bit_depth_follow_source_chip"),
+                                            )
                                             fmt.supportedBitDepths.forEach { depth ->
                                                 FilterChip(
-                                                    selected = activeBitDepth == depth,
+                                                    selected = settings.bitDepthMode == BitDepthMode.FIXED &&
+                                                        settings.pcmBitDepth == depth,
                                                     onClick = { onBitDepthChange(depth) },
                                                     label = { Text("${depth}-bit") },
                                                     colors = FilterChipDefaults.filterChipColors(
@@ -630,6 +658,32 @@ fun ExportScreen(
                                                         .testTag("bit_depth_${depth}"),
                                                 )
                                             }
+                                        }
+                                        if (settings.bitDepthMode == BitDepthMode.FOLLOW_SOURCE) {
+                                            val bdDetail = when {
+                                                !bitDepthResolution.isDetected ->
+                                                    stringResource(R.string.export_bit_depth_follow_pending)
+                                                bitDepthResolution.wasAdjusted ->
+                                                    stringResource(
+                                                        R.string.export_bit_depth_follow_adjusted,
+                                                        bitDepthResolution.sourceMaxBitDepth,
+                                                        bitDepthResolution.resolvedBitDepth,
+                                                    )
+                                                else ->
+                                                    stringResource(
+                                                        R.string.export_bit_depth_follow_resolved,
+                                                        bitDepthResolution.resolvedBitDepth,
+                                                    )
+                                            }
+                                            Text(
+                                                text = bdDetail,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (bitDepthResolution.wasAdjusted) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                },
+                                            )
                                         }
                                         Text(
                                             text = stringResource(

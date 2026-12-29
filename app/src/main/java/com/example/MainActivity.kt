@@ -602,6 +602,7 @@ fun OpusMixApp(
                                 onSampleRateChange = viewModel::updateSampleRate,
                                 onChannelModeChange = viewModel::updateChannelMode,
                                 onBitrateChange = viewModel::updateBitrate,
+                                onBitDepthFollowSource = viewModel::updateBitDepthFollowSource,
                                 onBitDepthChange = viewModel::updatePcmBitDepth,
                                 onSoftLimiterChange = viewModel::updateSoftLimiter,
                                 onNormalizeChange = viewModel::updateNormalize,

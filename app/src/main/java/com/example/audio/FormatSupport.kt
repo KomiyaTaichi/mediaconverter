@@ -73,18 +73,61 @@ object FormatSupport {
         activeTracks: List<AudioTrackItem>,
         format: OutputFormat = OutputFormat.M4A,
     ): ChannelResolution {
-        val maxSupported = format.maxChannels.coerceIn(1, 2)
+        val maxSupported = format.maxChannels.coerceIn(1, 8)
+        val sourceMax = activeTracks.maxOfOrNull { it.channelCount.coerceAtLeast(1) } ?: 0
         return when (channelMode) {
             ChannelMode.MONO -> ChannelResolution(
                 resolvedChannels = 1,
-                sourceMaxChannels = activeTracks.maxOfOrNull { it.channelCount } ?: 0,
+                sourceMaxChannels = sourceMax,
                 wasClamped = false,
                 isDetected = true,
             )
             ChannelMode.STEREO -> ChannelResolution(
                 resolvedChannels = minOf(2, maxSupported),
-                sourceMaxChannels = activeTracks.maxOfOrNull { it.channelCount } ?: 0,
+                sourceMaxChannels = sourceMax,
                 wasClamped = maxSupported < 2,
+                isDetected = true,
+            )
+            ChannelMode.CH_2_1 -> ChannelResolution(
+                resolvedChannels = if (ChannelMode.CH_2_1 in format.supportedChannelModes) 3 else minOf(2, maxSupported),
+                sourceMaxChannels = sourceMax,
+                wasClamped = ChannelMode.CH_2_1 !in format.supportedChannelModes,
+                isDetected = true,
+            )
+            ChannelMode.CH_3_0 -> ChannelResolution(
+                resolvedChannels = if (ChannelMode.CH_3_0 in format.supportedChannelModes) 3 else minOf(2, maxSupported),
+                sourceMaxChannels = sourceMax,
+                wasClamped = ChannelMode.CH_3_0 !in format.supportedChannelModes,
+                isDetected = true,
+            )
+            ChannelMode.CH_4_0 -> ChannelResolution(
+                resolvedChannels = if (ChannelMode.CH_4_0 in format.supportedChannelModes) 4 else minOf(2, maxSupported),
+                sourceMaxChannels = sourceMax,
+                wasClamped = ChannelMode.CH_4_0 !in format.supportedChannelModes,
+                isDetected = true,
+            )
+            ChannelMode.CH_5_0 -> ChannelResolution(
+                resolvedChannels = if (ChannelMode.CH_5_0 in format.supportedChannelModes) 5 else minOf(2, maxSupported),
+                sourceMaxChannels = sourceMax,
+                wasClamped = ChannelMode.CH_5_0 !in format.supportedChannelModes,
+                isDetected = true,
+            )
+            ChannelMode.CH_5_1 -> ChannelResolution(
+                resolvedChannels = if (ChannelMode.CH_5_1 in format.supportedChannelModes) 6 else minOf(2, maxSupported),
+                sourceMaxChannels = sourceMax,
+                wasClamped = ChannelMode.CH_5_1 !in format.supportedChannelModes,
+                isDetected = true,
+            )
+            ChannelMode.CH_7_0 -> ChannelResolution(
+                resolvedChannels = if (ChannelMode.CH_7_0 in format.supportedChannelModes) 7 else minOf(2, maxSupported),
+                sourceMaxChannels = sourceMax,
+                wasClamped = ChannelMode.CH_7_0 !in format.supportedChannelModes,
+                isDetected = true,
+            )
+            ChannelMode.CH_7_1 -> ChannelResolution(
+                resolvedChannels = if (ChannelMode.CH_7_1 in format.supportedChannelModes) 8 else minOf(2, maxSupported),
+                sourceMaxChannels = sourceMax,
+                wasClamped = ChannelMode.CH_7_1 !in format.supportedChannelModes,
                 isDetected = true,
             )
             ChannelMode.FOLLOW_SOURCE -> {
@@ -96,12 +139,95 @@ object FormatSupport {
                         isDetected = false,
                     )
                 } else {
-                    val sourceMax = activeTracks.maxOf { it.channelCount.coerceAtLeast(1) }
                     val resolved = sourceMax.coerceIn(1, maxSupported)
                     ChannelResolution(
                         resolvedChannels = resolved,
                         sourceMaxChannels = sourceMax,
                         wasClamped = sourceMax > maxSupported,
+                        isDetected = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun channelLayoutNameFor(
+        channels: Int,
+        mode: ChannelMode = ChannelMode.FOLLOW_SOURCE,
+        format: OutputFormat? = null,
+    ): String? {
+        val isOpusFamily = format == OutputFormat.OPUS || format == OutputFormat.OGG || format == OutputFormat.WEBM
+        return when (mode) {
+            ChannelMode.CH_2_1 -> "2.1"
+            ChannelMode.CH_3_0 -> "3.0"
+            ChannelMode.CH_4_0 -> if (isOpusFamily) "quad" else "4.0"
+            ChannelMode.CH_5_0 -> "5.0"
+            ChannelMode.CH_5_1 -> "5.1"
+            ChannelMode.CH_7_0 -> "7.0"
+            ChannelMode.CH_7_1 -> "7.1"
+            else -> when (channels) {
+                1 -> "mono"
+                2 -> "stereo"
+                3 -> "2.1"
+                4 -> if (isOpusFamily) "quad" else "4.0"
+                5 -> "5.0"
+                6 -> "5.1"
+                7 -> "7.0"
+                8 -> "7.1"
+                else -> null
+            }
+        }
+    }
+
+    data class BitDepthResolution(
+        val resolvedBitDepth: Int,
+        val sourceMaxBitDepth: Int,
+        val wasAdjusted: Boolean,
+        val isDetected: Boolean,
+    )
+
+    fun resolveOutputBitDepth(
+        bitDepthMode: com.example.model.BitDepthMode,
+        requestedBitDepth: Int,
+        activeTracks: List<AudioTrackItem>,
+        format: OutputFormat,
+    ): BitDepthResolution {
+        val supported = format.supportedBitDepths
+        if (supported.isEmpty()) {
+            val safe = if (requestedBitDepth == 24) 24 else 16
+            return BitDepthResolution(safe, 0, false, false)
+        }
+        val minSup = supported.min()
+        val maxSup = supported.max()
+        val sourceMax = activeTracks.maxOfOrNull { it.bitDepth.coerceAtLeast(0) } ?: 0
+        return when (bitDepthMode) {
+            com.example.model.BitDepthMode.FIXED -> {
+                val safe = if (requestedBitDepth in supported) requestedBitDepth else maxSup
+                BitDepthResolution(
+                    resolvedBitDepth = safe,
+                    sourceMaxBitDepth = sourceMax,
+                    wasAdjusted = safe != requestedBitDepth,
+                    isDetected = true,
+                )
+            }
+            com.example.model.BitDepthMode.FOLLOW_SOURCE -> {
+                if (activeTracks.isEmpty() || sourceMax <= 0) {
+                    BitDepthResolution(
+                        resolvedBitDepth = minSup,
+                        sourceMaxBitDepth = 0,
+                        wasAdjusted = false,
+                        isDetected = false,
+                    )
+                } else {
+                    val resolved = when {
+                        sourceMax in supported -> sourceMax
+                        sourceMax > maxSup -> maxSup
+                        else -> supported.firstOrNull { it >= sourceMax } ?: minSup
+                    }
+                    BitDepthResolution(
+                        resolvedBitDepth = resolved,
+                        sourceMaxBitDepth = sourceMax,
+                        wasAdjusted = sourceMax > maxSup,
                         isDetected = true,
                     )
                 }
@@ -161,7 +287,7 @@ object FormatSupport {
 
     fun losslessBitrateKbps(sampleRate: Int, channels: Int, bitDepth: Int): Int {
         val safeDepth = if (bitDepth == 24) 24 else 16
-        return ((sampleRate.toLong() * channels.coerceIn(1, 2) * safeDepth) / 1000L).toInt()
+        return ((sampleRate.toLong() * channels.coerceIn(1, 8) * safeDepth) / 1000L).toInt()
     }
 
     fun estimateOutputBytes(
@@ -169,13 +295,14 @@ object FormatSupport {
         durationMs: Long,
         resolvedChannels: Int = 2,
         resolvedSampleRate: Int = settings.sampleRate,
+        resolvedBitDepth: Int = settings.pcmBitDepth,
     ): Long {
         val format = settings.format ?: return 0L
         if (durationMs <= 0L) return 0L
         val seconds = durationMs / 1000.0
-        val ch = resolvedChannels.coerceIn(1, format.maxChannels.coerceIn(1, 2))
+        val ch = resolvedChannels.coerceIn(1, format.maxChannels.coerceIn(1, 8))
         val sr = coerceSampleRate(format, resolvedSampleRate)
-        val bytesPerSample = if (settings.pcmBitDepth == 24) 3 else 2
+        val bytesPerSample = if (resolvedBitDepth == 24) 3 else 2
         return when (format) {
             OutputFormat.WAV -> {
                 44L + (seconds * sr * ch * bytesPerSample).toLong()
