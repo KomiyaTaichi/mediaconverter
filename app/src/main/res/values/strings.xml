@@ -133,6 +133,18 @@
     <string name="settings_language_title">介面語言</string>
     <string name="settings_language_system">跟隨系統</string>
     <string name="settings_language_desc">可即時切換應用程式顯示語言</string>
+    <string name="settings_project_link_title">專案連結</string>
+    <string name="settings_project_link_desc">前往 GitHub 檢視原始碼與問題回報</string>
+    <string name="settings_project_open_failed">無法開啟瀏覽器，請手動前往專案頁面</string>
+    <string name="settings_appearance_title">顯示外觀</string>
+    <string name="settings_theme_system">跟隨系統</string>
+    <string name="settings_theme_light">淺色</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_pure_black_title">純黑深色模式</string>
+    <string name="settings_pure_black_desc">深色模式下使用純黑背景（#000000），適合 OLED 螢幕省電</string>
+    <string name="settings_dynamic_color_title">莫奈取色（動態色彩）</string>
+    <string name="settings_dynamic_color_desc">跟隨系統桌布主色調產生介面配色（Android 12+）</string>
+    <string name="settings_dynamic_color_unsupported">此裝置系統低於 Android 12，無法使用莫奈取色</string>
 
     <!-- History -->
     <string name="label_count_suffix">%1$d 筆</string>
@@ -176,6 +188,14 @@
     <string name="toast_imported_tracks">已匯入 %1$d 條音軌</string>
     <string name="delete_confirm_title">刪除此轉換檔？</string>
     <string name="delete_confirm_desc">將同時移除任務與應用程式內暫存的「%1$s」。</string>
+    <string name="toast_task_queued">已加入後台轉換：%1$s</string>
+    <string name="toast_task_completed">後台轉換完成：%1$s</string>
+    <string name="action_view_tasks">檢視任務</string>
+    <string name="notif_channel_progress">音訊轉換進度</string>
+    <string name="notif_channel_done">音訊轉換完成</string>
+    <string name="notif_converting_title">正在後台轉換（%1$d 個任務）</string>
+    <string name="notif_complete_title">轉換完成</string>
+    <string name="notif_failed_title">轉換失敗</string>
     <string name="cd_studio_hero">多軌道音波匯聚成單一輸出訊號的視覺插圖</string>
     <string name="cd_expand_track">展開或收合軌道微調控制</string>
     <string name="cd_remove_track">移除此音軌</string>

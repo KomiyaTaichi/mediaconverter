@@ -30,18 +30,77 @@ object AudioDecoder {
         val frameCount: Long,
         val sampleRate: Int,
         val channels: Int,
+        val sourceBitDepth: Int = 16,
     )
 
-    suspend fun decodeTrackToPcm(
+    /**
+     * Decodes any supported audio track (including 8/16/24/32-bit & float WAV/AIFF and all
+     * MediaCodec formats) into interleaved 32-bit IEEE float little-endian PCM at the requested
+     * sample rate and channel count using a band-limited windowed-sinc resampler.
+     */
+    suspend fun decodeTrackToFloatPcm(
         track: AudioTrackItem,
-        outputPcmFile: File,
+        outputFloatFile: File,
         targetSampleRate: Int,
         targetChannels: Int,
         onProgress: (Float) -> Unit = {},
     ): DecodedInfo {
+        outputFloatFile.parentFile?.mkdirs()
+        val srcFile = File(track.sourcePath)
+
+        // Direct RIFF/WAVE fast-path: handles 8/16/24/32-bit integer and 32/64-bit IEEE float accurately
+        val wavInfo = if (track.containerTrackIndex == 0 && WavPcmReader.isWavFile(srcFile)) {
+            WavPcmReader.inspectInfo(srcFile)
+        } else {
+            null
+        }
+        if (wavInfo != null) {
+            val resampler = FloatResampler(wavInfo.sampleRate, wavInfo.channels, targetSampleRate, targetChannels)
+            val totalFrames = wavInfo.frameCount.coerceAtLeast(1L)
+            var readFrames = 0L
+            var writtenFrames = 0L
+            var cancelledOrFailed: Throwable? = null
+
+            BufferedOutputStream(FileOutputStream(outputFloatFile), 64 * 1024).use { out ->
+                val corCtx = currentCoroutineContext()
+                WavPcmReader.streamFloatChunks(srcFile, wavInfo) { chunk, frames ->
+                    try {
+                        corCtx.ensureActive()
+                    } catch (t: Throwable) {
+                        cancelledOrFailed = t
+                        return@streamFloatChunks false
+                    }
+                    val converted = resampler.process(chunk)
+                    if (converted.isNotEmpty()) {
+                        writeFloats(out, converted)
+                        writtenFrames += converted.size / targetChannels
+                    }
+                    readFrames += frames
+                    onProgress((readFrames.toFloat() / totalFrames).coerceIn(0f, 0.99f))
+                    true
+                }
+                cancelledOrFailed?.let { throw it }
+                val tail = resampler.flush()
+                if (tail.isNotEmpty()) {
+                    writeFloats(out, tail)
+                    writtenFrames += tail.size / targetChannels
+                }
+                out.flush()
+            }
+            onProgress(1f)
+            return DecodedInfo(
+                pcmFile = outputFloatFile,
+                frameCount = writtenFrames,
+                sampleRate = targetSampleRate,
+                channels = targetChannels,
+                sourceBitDepth = if (wavInfo.isFloat) 32 else wavInfo.bitsPerSample,
+            )
+        }
+
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         var writtenFrames = 0L
+        var detectedBitDepth = 16
 
         try {
             extractor.setDataSource(track.sourcePath)
@@ -56,7 +115,7 @@ object AudioDecoder {
                 (track.durationMs * 1000L).coerceAtLeast(1L)
             }
 
-            // Raw PCM passthrough fast-path
+            // Raw PCM passthrough via MediaExtractor (respects KEY_PCM_ENCODING)
             if (mime.equals(MediaFormat.MIMETYPE_AUDIO_RAW, ignoreCase = true)) {
                 val srcRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                     format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
@@ -68,10 +127,12 @@ object AudioDecoder {
                 } else {
                     targetChannels
                 }
-                val resampler = PcmResampler(srcRate, srcCh, targetSampleRate, targetChannels)
+                val pcmEncoding = detectPcmEncoding(format)
+                detectedBitDepth = bitDepthForPcmEncoding(pcmEncoding)
+                val resampler = FloatResampler(srcRate, srcCh, targetSampleRate, targetChannels)
                 val byteBuf = ByteBuffer.allocateDirect(64 * 1024).order(ByteOrder.LITTLE_ENDIAN)
-                outputPcmFile.parentFile?.mkdirs()
-                BufferedOutputStream(FileOutputStream(outputPcmFile), 64 * 1024).use { out ->
+
+                BufferedOutputStream(FileOutputStream(outputFloatFile), 64 * 1024).use { out ->
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         byteBuf.clear()
@@ -79,22 +140,49 @@ object AudioDecoder {
                         if (read < 0) break
                         byteBuf.position(0)
                         byteBuf.limit(read)
-                        val samples = ByteArray(read)
-                        byteBuf.get(samples)
-                        val shortArr = bytesToShorts(samples)
-                        val converted = resampler.process(shortArr)
-                        writeShorts(out, converted)
-                        writtenFrames += converted.size / targetChannels
-                        onProgress((extractor.sampleTime.toFloat() / durationUs).coerceIn(0f, 1f))
+                        val bytes = ByteArray(read)
+                        byteBuf.get(bytes)
+                        val floats = pcmBytesToFloats(bytes, pcmEncoding)
+                        val converted = resampler.process(floats)
+                        if (converted.isNotEmpty()) {
+                            writeFloats(out, converted)
+                            writtenFrames += converted.size / targetChannels
+                        }
+                        onProgress((extractor.sampleTime.toFloat() / durationUs).coerceIn(0f, 0.99f))
                         extractor.advance()
+                    }
+                    val tail = resampler.flush()
+                    if (tail.isNotEmpty()) {
+                        writeFloats(out, tail)
+                        writtenFrames += tail.size / targetChannels
                     }
                     out.flush()
                 }
-                return DecodedInfo(outputPcmFile, writtenFrames, targetSampleRate, targetChannels)
+                onProgress(1f)
+                return DecodedInfo(outputFloatFile, writtenFrames, targetSampleRate, targetChannels, detectedBitDepth)
+            }
+
+            // Hint decoder to preserve maximum precision on Android 7+ when supported
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                (mime.equals("audio/flac", ignoreCase = true) ||
+                    mime.equals("audio/alac", ignoreCase = true) ||
+                    mime.equals("audio/opus", ignoreCase = true) ||
+                    mime.equals("audio/vorbis", ignoreCase = true))
+            ) {
+                runCatching {
+                    format.setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_FLOAT)
+                }
             }
 
             codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(format, null, null, 0)
+            try {
+                codec.configure(format, null, null, 0)
+            } catch (_: Exception) {
+                // Retry without float hint if vendor decoder rejects ENCODING_PCM_FLOAT
+                val fallbackFormat = extractor.getTrackFormat(safeIndex)
+                codec.reset()
+                codec.configure(fallbackFormat, null, null, 0)
+            }
             codec.start()
 
             var srcRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
@@ -107,21 +195,15 @@ object AudioDecoder {
             } else {
                 track.channelCount
             }
-            var isFloatPcm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
-                format.containsKey(MediaFormat.KEY_PCM_ENCODING)
-            ) {
-                format.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
-            } else {
-                false
-            }
+            var pcmEncoding = detectPcmEncoding(format)
+            detectedBitDepth = bitDepthForPcmEncoding(pcmEncoding)
 
-            var resampler = PcmResampler(srcRate, srcChannels, targetSampleRate, targetChannels)
+            var resampler = FloatResampler(srcRate, srcChannels, targetSampleRate, targetChannels)
             val bufferInfo = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
 
-            outputPcmFile.parentFile?.mkdirs()
-            BufferedOutputStream(FileOutputStream(outputPcmFile), 64 * 1024).use { out ->
+            BufferedOutputStream(FileOutputStream(outputFloatFile), 64 * 1024).use { out ->
                 while (!outputDone) {
                     currentCoroutineContext().ensureActive()
 
@@ -161,9 +243,9 @@ object AudioDecoder {
                             } else {
                                 srcChannels
                             }
-                            isFloatPcm = newFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
-                                newFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
-                            resampler = PcmResampler(srcRate, srcChannels, targetSampleRate, targetChannels)
+                            pcmEncoding = detectPcmEncoding(newFmt)
+                            detectedBitDepth = bitDepthForPcmEncoding(pcmEncoding)
+                            resampler = FloatResampler(srcRate, srcChannels, targetSampleRate, targetChannels)
                         }
 
                         outIdx >= 0 -> {
@@ -173,14 +255,12 @@ object AudioDecoder {
                                 outBuf.limit(bufferInfo.offset + bufferInfo.size)
                                 val chunk = ByteArray(bufferInfo.size)
                                 outBuf.get(chunk)
-                                val shorts = if (isFloatPcm) {
-                                    floatBytesToShorts(chunk)
-                                } else {
-                                    bytesToShorts(chunk)
+                                val floats = pcmBytesToFloats(chunk, pcmEncoding)
+                                val converted = resampler.process(floats)
+                                if (converted.isNotEmpty()) {
+                                    writeFloats(out, converted)
+                                    writtenFrames += converted.size / targetChannels
                                 }
-                                val converted = resampler.process(shorts)
-                                writeShorts(out, converted)
-                                writtenFrames += converted.size / targetChannels
                             }
                             codec.releaseOutputBuffer(outIdx, false)
                             if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -189,14 +269,47 @@ object AudioDecoder {
                         }
                     }
                 }
+                val tail = resampler.flush()
+                if (tail.isNotEmpty()) {
+                    writeFloats(out, tail)
+                    writtenFrames += tail.size / targetChannels
+                }
                 out.flush()
             }
             onProgress(1f)
-            return DecodedInfo(outputPcmFile, writtenFrames, targetSampleRate, targetChannels)
+            return DecodedInfo(outputFloatFile, writtenFrames, targetSampleRate, targetChannels, detectedBitDepth)
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             extractor.release()
+        }
+    }
+
+    suspend fun decodeTrackToPcm(
+        track: AudioTrackItem,
+        outputPcmFile: File,
+        targetSampleRate: Int,
+        targetChannels: Int,
+        onProgress: (Float) -> Unit = {},
+    ): DecodedInfo {
+        val tempFloat = File(outputPcmFile.parentFile, "${outputPcmFile.name}.f32")
+        try {
+            val info = decodeTrackToFloatPcm(
+                track = track,
+                outputFloatFile = tempFloat,
+                targetSampleRate = targetSampleRate,
+                targetChannels = targetChannels,
+                onProgress = { onProgress(it * 0.9f) },
+            )
+            MultiTrackMixer.convertFloatFileToInt16Pcm(
+                floatFile = tempFloat,
+                outputPcmFile = outputPcmFile,
+                applyDither = info.sourceBitDepth > 16,
+            )
+            onProgress(1f)
+            return info.copy(pcmFile = outputPcmFile)
+        } finally {
+            tempFloat.delete()
         }
     }
 
@@ -208,6 +321,30 @@ object AudioDecoder {
         onFormatReady: (sampleRate: Int, channels: Int) -> Unit,
         onChunk: (pcmShorts: ShortArray, positionMs: Long) -> Boolean,
     ) {
+        val srcFile = File(track.sourcePath)
+        val wavInfo = if (track.containerTrackIndex == 0 && WavPcmReader.isWavFile(srcFile)) {
+            WavPcmReader.inspectInfo(srcFile)
+        } else {
+            null
+        }
+        if (wavInfo != null) {
+            val outCh = wavInfo.channels.coerceIn(1, 2)
+            onFormatReady(wavInfo.sampleRate, outCh)
+            val downmixer = FloatResampler(wavInfo.sampleRate, wavInfo.channels, wavInfo.sampleRate, outCh)
+            var framesSent = 0L
+            WavPcmReader.streamFloatChunks(srcFile, wavInfo) { floats, frames ->
+                val readyFloats = downmixer.process(floats)
+                val shorts = ShortArray(readyFloats.size)
+                for (i in readyFloats.indices) {
+                    shorts[i] = (readyFloats[i].coerceIn(-1f, 1f) * 32767f).toInt().toShort()
+                }
+                val posMs = (framesSent * 1000L) / wavInfo.sampleRate.coerceAtLeast(1)
+                framesSent += frames
+                onChunk(shorts, posMs)
+            }
+            return
+        }
+
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -229,6 +366,7 @@ object AudioDecoder {
             }
 
             if (mime.equals(MediaFormat.MIMETYPE_AUDIO_RAW, ignoreCase = true)) {
+                val enc = detectPcmEncoding(format)
                 onFormatReady(sampleRate, channels.coerceIn(1, 2))
                 val byteBuf = ByteBuffer.allocateDirect(16 * 1024).order(ByteOrder.LITTLE_ENDIAN)
                 while (true) {
@@ -240,7 +378,8 @@ object AudioDecoder {
                     byteBuf.position(0)
                     byteBuf.limit(read)
                     byteBuf.get(bytes)
-                    val stereoSafe = downmixIfNeeded(bytesToShorts(bytes), channels)
+                    val shorts = floatsToShorts(pcmBytesToFloats(bytes, enc))
+                    val stereoSafe = downmixIfNeeded(shorts, channels)
                     if (!onChunk(stereoSafe, extractor.sampleTime / 1000L)) break
                     extractor.advance()
                 }
@@ -506,81 +645,76 @@ object AudioDecoder {
         return shorts
     }
 
-    private fun writeShorts(out: BufferedOutputStream, shorts: ShortArray) {
-        if (shorts.isEmpty()) return
-        val bytes = ByteArray(shorts.size * 2)
-        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().put(shorts)
-        out.write(bytes)
+    private fun detectPcmEncoding(format: MediaFormat): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+            return format.getInteger(MediaFormat.KEY_PCM_ENCODING)
+        }
+        return AudioFormat.ENCODING_PCM_16BIT
     }
 
-    /**
-     * Converts channel layout (mono / stereo / multichannel) and sample rate linearly.
-     */
-    private class PcmResampler(
-        private val srcRate: Int,
-        private val srcChannels: Int,
-        private val dstRate: Int,
-        private val dstChannels: Int,
-    ) {
-        private var fracPos = 0.0
-        private val step = srcRate.toDouble() / dstRate.toDouble()
-
-        fun process(input: ShortArray): ShortArray {
-            if (input.isEmpty()) return ShortArray(0)
-            val safeSrcCh = srcChannels.coerceAtLeast(1)
-            val srcFrames = input.size / safeSrcCh
-            if (srcFrames <= 0) return ShortArray(0)
-
-            // Fast path when sample rate and channels match
-            if (srcRate == dstRate && safeSrcCh == dstChannels) {
-                return input
-            }
-
-            // First convert channels per frame into temporary stereo/mono buffer
-            val chConverted = ShortArray(srcFrames * dstChannels)
-            for (f in 0 until srcFrames) {
-                val base = f * safeSrcCh
-                if (dstChannels == 1) {
-                    var sum = 0
-                    for (c in 0 until safeSrcCh) {
-                        sum += input[base + c].toInt()
-                    }
-                    chConverted[f] = (sum / safeSrcCh).coerceIn(-32768, 32767).toShort()
-                } else {
-                    if (safeSrcCh == 1) {
-                        val s = input[base]
-                        chConverted[f * 2] = s
-                        chConverted[f * 2 + 1] = s
-                    } else {
-                        chConverted[f * 2] = input[base]
-                        chConverted[f * 2 + 1] = input[base + 1]
-                    }
-                }
-            }
-
-            if (srcRate == dstRate) {
-                return chConverted
-            }
-
-            val outFramesList = ArrayList<Short>(((srcFrames / step).toInt() + 8) * dstChannels)
-            var pos = fracPos
-            val maxFrame = (srcFrames - 1).coerceAtLeast(0)
-            while (pos < srcFrames.toDouble()) {
-                val idx0 = min(pos.toInt(), maxFrame)
-                val idx1 = min(idx0 + 1, maxFrame)
-                val t = (pos - idx0).toFloat()
-                for (c in 0 until dstChannels) {
-                    val s0 = chConverted[idx0 * dstChannels + c].toFloat()
-                    val s1 = chConverted[idx1 * dstChannels + c].toFloat()
-                    val interp = (s0 + (s1 - s0) * t).toInt().coerceIn(-32768, 32767).toShort()
-                    outFramesList.add(interp)
-                }
-                pos += step
-            }
-            fracPos = pos - srcFrames
-            val out = ShortArray(outFramesList.size)
-            for (i in outFramesList.indices) out[i] = outFramesList[i]
-            return out
+    private fun bitDepthForPcmEncoding(encoding: Int): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED) return 24
+            if (encoding == AudioFormat.ENCODING_PCM_32BIT) return 32
         }
+        return when (encoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> 32
+            AudioFormat.ENCODING_PCM_8BIT -> 8
+            else -> 16
+        }
+    }
+
+    private fun pcmBytesToFloats(bytes: ByteArray, encoding: Int): FloatArray {
+        if (bytes.isEmpty()) return FloatArray(0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (encoding == AudioFormat.ENCODING_PCM_24BIT_PACKED) {
+                val count = bytes.size / 3
+                val out = FloatArray(count)
+                WavPcmReader.decodeToFloat(bytes, count, 24, false, out)
+                return out
+            }
+            if (encoding == AudioFormat.ENCODING_PCM_32BIT) {
+                val count = bytes.size / 4
+                val out = FloatArray(count)
+                WavPcmReader.decodeToFloat(bytes, count, 32, false, out)
+                return out
+            }
+        }
+        return when (encoding) {
+            AudioFormat.ENCODING_PCM_FLOAT -> {
+                val count = bytes.size / 4
+                val out = FloatArray(count)
+                WavPcmReader.decodeToFloat(bytes, count, 32, true, out)
+                out
+            }
+            AudioFormat.ENCODING_PCM_8BIT -> {
+                val count = bytes.size
+                val out = FloatArray(count)
+                WavPcmReader.decodeToFloat(bytes, count, 8, false, out)
+                out
+            }
+            else -> {
+                val count = bytes.size / 2
+                val out = FloatArray(count)
+                WavPcmReader.decodeToFloat(bytes, count, 16, false, out)
+                out
+            }
+        }
+    }
+
+    private fun floatsToShorts(floats: FloatArray): ShortArray {
+        val shorts = ShortArray(floats.size)
+        for (i in floats.indices) {
+            val scaled = (floats[i].coerceIn(-1f, 1f) * 32767f)
+            shorts[i] = kotlin.math.round(scaled).toInt().coerceIn(-32768, 32767).toShort()
+        }
+        return shorts
+    }
+
+    private fun writeFloats(out: BufferedOutputStream, floats: FloatArray) {
+        if (floats.isEmpty()) return
+        val bytes = ByteArray(floats.size * 4)
+        ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().put(floats)
+        out.write(bytes)
     }
 }

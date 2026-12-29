@@ -21,15 +21,94 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Encodes a 16-bit signed little-endian PCM file into:
- * - WAV (RIFF/WAVE uncompressed 16-bit PCM, pure Kotlin)
- * - M4A (AAC-LC via MediaCodec + MediaMuxer)
- * - FLAC (MediaCodec audio/flac when supported, else pure-Kotlin lossless FLAC writer with CRC-8/CRC-16/MD5)
- * - OPUS / OGG (native MediaCodec audio/opus + MediaMuxer MUXER_OUTPUT_OGG on Android 10+)
+ * Encodes either a 32-bit IEEE float LE PCM file ([encodeFromFloat], preserving true 24-bit precision)
+ * or a 16-bit signed LE PCM file ([encode]) into WAV, AIFF, FLAC, MP3, M4A, MP4, AAC, 3GP, OPUS,
+ * OGG, WEBM, AMR-WB, AMR-NB, or AU.
  */
 object AudioEncoder {
 
     private const val TIMEOUT_US = 10_000L
+
+    /**
+     * Encodes an interleaved 32-bit IEEE float LE PCM file directly.
+     * - For 24-bit WAV / AIFF / FLAC, writes TRUE 24-bit samples from float with no zero-padding.
+     * - For 16-bit outputs & lossy codecs, applies rounding and optional TPDF dithering.
+     */
+    suspend fun encodeFromFloat(
+        floatPcmFile: File,
+        outputFile: File,
+        format: OutputFormat,
+        sampleRate: Int,
+        channels: Int,
+        bitrateKbps: Int,
+        pcmBitDepth: Int = 16,
+        applyDitherFor16Bit: Boolean = false,
+        onProgress: (Float) -> Unit = {},
+    ): File {
+        outputFile.parentFile?.mkdirs()
+        val safeBitDepth = if (pcmBitDepth == 24) 24 else 16
+
+        if (format == OutputFormat.MP3) {
+            Mp3Encoder.encodeFromFloat(
+                floatPcmFile = floatPcmFile,
+                outputFile = outputFile,
+                sampleRate = sampleRate,
+                channels = channels,
+                bitrateKbps = bitrateKbps,
+                onProgress = onProgress,
+            )
+            verifyOutputNonEmpty(outputFile)
+            return outputFile
+        }
+
+        if (safeBitDepth == 24) {
+            when (format) {
+                OutputFormat.WAV -> {
+                    encodeWav24FromFloat(floatPcmFile, outputFile, sampleRate, channels, onProgress)
+                    verifyOutputNonEmpty(outputFile)
+                    return outputFile
+                }
+                OutputFormat.AIFF -> {
+                    encodeAiff24FromFloat(floatPcmFile, outputFile, sampleRate, channels, onProgress)
+                    verifyOutputNonEmpty(outputFile)
+                    return outputFile
+                }
+                OutputFormat.FLAC -> {
+                    encodeFlac24FromFloat(floatPcmFile, outputFile, sampleRate, channels, onProgress)
+                    verifyOutputNonEmpty(outputFile)
+                    return outputFile
+                }
+                else -> Unit
+            }
+        }
+
+        val tempPcm16 = File(outputFile.parentFile, ".tmp_${outputFile.nameWithoutExtension}_${System.nanoTime()}.pcm")
+        try {
+            MultiTrackMixer.convertFloatFileToInt16Pcm(
+                floatFile = floatPcmFile,
+                outputPcmFile = tempPcm16,
+                applyDither = applyDitherFor16Bit,
+            )
+            return encode(
+                pcmFile = tempPcm16,
+                outputFile = outputFile,
+                format = format,
+                sampleRate = sampleRate,
+                channels = channels,
+                bitrateKbps = bitrateKbps,
+                pcmBitDepth = 16,
+                onProgress = onProgress,
+            )
+        } finally {
+            tempPcm16.delete()
+        }
+    }
+
+    private fun verifyOutputNonEmpty(outputFile: File) {
+        if (!outputFile.exists() || outputFile.length() == 0L) {
+            throw IllegalStateException("輸出檔案寫入失敗（檔案為空）")
+        }
+    }
 
     suspend fun encode(
         pcmFile: File,
@@ -314,14 +393,16 @@ object AudioEncoder {
         onProgress: (Float) -> Unit,
     ) {
         val srIdx = aacSampleRateIndex(sampleRate)
-        val format = MediaFormat.createAudioFormat("audio/mp4a-latm", sampleRate, channels).apply {
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
-            setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
-        }
         val codec = MediaCodec.createEncoderByType("audio/mp4a-latm")
         try {
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            configureEncoderWithBitrateFallback(
+                codec = codec,
+                mimeType = "audio/mp4a-latm",
+                sampleRate = sampleRate,
+                channels = channels,
+                requestedBitrateBps = bitrateBps,
+                isAac = true,
+            )
             codec.start()
 
             val totalBytes = pcmFile.length().coerceAtLeast(1L)
@@ -528,6 +609,59 @@ object AudioEncoder {
         else -> 12200
     }
 
+    /**
+     * Configures a MediaCodec audio encoder with highest quality parameters (e.g. Opus complexity 10)
+     * and gracefully steps down bitrate if the device codec rejects an extreme bitrate at the given
+     * sample rate / channel count.
+     */
+    private fun configureEncoderWithBitrateFallback(
+        codec: MediaCodec,
+        mimeType: String,
+        sampleRate: Int,
+        channels: Int,
+        requestedBitrateBps: Int,
+        isAac: Boolean,
+    ) {
+        val candidates = linkedSetOf<Int>().apply {
+            add(requestedBitrateBps)
+            if (isAac) {
+                listOf(384_000, 320_000, 256_000, 192_000, 160_000, 128_000).forEach {
+                    if (it < requestedBitrateBps) add(it)
+                }
+            } else {
+                listOf(320_000, 256_000, 192_000, 160_000, 128_000).forEach {
+                    if (it < requestedBitrateBps) add(it)
+                }
+            }
+        }
+        var lastError: Throwable? = null
+        val isOpus = mimeType.equals("audio/opus", ignoreCase = true)
+        for (bps in candidates) {
+            val tryWithComplexity = isOpus && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            val attemptFlags = if (tryWithComplexity) listOf(true, false) else listOf(false)
+            for (useComplexity in attemptFlags) {
+                val format = MediaFormat.createAudioFormat(mimeType, sampleRate, channels).apply {
+                    setInteger(MediaFormat.KEY_BIT_RATE, bps)
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
+                    if (isAac) {
+                        setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                    }
+                    if (useComplexity) {
+                        setInteger(MediaFormat.KEY_COMPLEXITY, 10)
+                    }
+                }
+                try {
+                    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    return
+                } catch (t: Throwable) {
+                    lastError = t
+                    runCatching { codec.reset() }
+                }
+            }
+        }
+        throw lastError ?: IllegalStateException("無法設定音訊編碼器 ($mimeType)")
+    }
+
     private suspend fun encodeWithMediaMuxer(
         pcmFile: File,
         outputFile: File,
@@ -539,21 +673,20 @@ object AudioEncoder {
         isAac: Boolean,
         onProgress: (Float) -> Unit,
     ) {
-        val format = MediaFormat.createAudioFormat(mimeType, sampleRate, channels).apply {
-            setInteger(MediaFormat.KEY_BIT_RATE, bitrateBps)
-            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
-            if (isAac) {
-                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            }
-        }
-
         val codec = MediaCodec.createEncoderByType(mimeType)
         val muxer = MediaMuxer(outputFile.absolutePath, muxerOutputFormat)
         var muxerStarted = false
         var trackIndex = -1
 
         try {
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            configureEncoderWithBitrateFallback(
+                codec = codec,
+                mimeType = mimeType,
+                sampleRate = sampleRate,
+                channels = channels,
+                requestedBitrateBps = bitrateBps,
+                isAac = isAac,
+            )
             codec.start()
 
             val totalBytes = pcmFile.length().coerceAtLeast(1L)
@@ -647,7 +780,7 @@ object AudioEncoder {
         onProgress: (Float) -> Unit,
     ) {
         val format = MediaFormat.createAudioFormat("audio/flac", sampleRate, channels).apply {
-            setInteger(MediaFormat.KEY_FLAC_COMPRESSION_LEVEL, 5)
+            setInteger(MediaFormat.KEY_FLAC_COMPRESSION_LEVEL, 8)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
         }
         val codec = MediaCodec.createEncoderByType("audio/flac")
@@ -1048,6 +1181,283 @@ object AudioEncoder {
         }
         val mantissa = (magnitude shr (exponent + 3)) and 0x0F
         return (sign or (exponent shl 4) or mantissa).inv().toByte()
+    }
+
+    /**
+     * Writes TRUE 24-bit signed little-endian WAV directly from 32-bit float PCM (no 16-bit truncation).
+     */
+    private suspend fun encodeWav24FromFloat(
+        floatPcmFile: File,
+        outputFile: File,
+        sampleRate: Int,
+        channels: Int,
+        onProgress: (Float) -> Unit,
+    ) {
+        val inDataSize = floatPcmFile.length()
+        val sampleCount = inDataSize / 4L
+        val outDataSize = sampleCount * 3L
+        val byteRate = sampleRate * channels * 3
+        val blockAlign = (channels * 3).toShort()
+
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt((36L + outDataSize).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            put("WAVE".toByteArray(Charsets.US_ASCII))
+            put("fmt ".toByteArray(Charsets.US_ASCII))
+            putInt(16)
+            putShort(1) // PCM
+            putShort(channels.toShort())
+            putInt(sampleRate)
+            putInt(byteRate)
+            putShort(blockAlign)
+            putShort(24)
+            put("data".toByteArray(Charsets.US_ASCII))
+            putInt(outDataSize.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+        }.array()
+
+        val inBuf = ByteArray(64 * 1024)
+        val inBb = ByteBuffer.wrap(inBuf).order(ByteOrder.LITTLE_ENDIAN)
+        val outBuf = ByteArray((64 * 1024 / 4) * 3)
+        var copied = 0L
+
+        BufferedOutputStream(FileOutputStream(outputFile), 64 * 1024).use { out ->
+            out.write(header)
+            BufferedInputStream(FileInputStream(floatPcmFile), 64 * 1024).use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(inBuf)
+                    if (read <= 0) break
+                    val samples = read / 4
+                    var op = 0
+                    for (i in 0 until samples) {
+                        val s24 = MultiTrackMixer.floatToInt24Sample(inBb.getFloat(i * 4))
+                        outBuf[op++] = (s24 and 0xFF).toByte()
+                        outBuf[op++] = ((s24 shr 8) and 0xFF).toByte()
+                        outBuf[op++] = ((s24 shr 16) and 0xFF).toByte()
+                    }
+                    out.write(outBuf, 0, op)
+                    copied += samples * 4L
+                    onProgress((copied.toFloat() / inDataSize.coerceAtLeast(1L)).coerceIn(0f, 1f))
+                }
+            }
+            out.flush()
+        }
+        onProgress(1f)
+    }
+
+    /**
+     * Writes TRUE 24-bit signed big-endian AIFF directly from 32-bit float PCM (no 16-bit truncation).
+     */
+    private suspend fun encodeAiff24FromFloat(
+        floatPcmFile: File,
+        outputFile: File,
+        sampleRate: Int,
+        channels: Int,
+        onProgress: (Float) -> Unit,
+    ) {
+        val inDataSize = floatPcmFile.length()
+        val sampleCount = inDataSize / 4L
+        val outDataSize = sampleCount * 3L
+        val numFrames = sampleCount / channels
+        val ssndChunkSize = 8L + outDataSize
+        val formChunkSize = 4L + 26L + 8L + ssndChunkSize
+
+        val header = ByteBuffer.allocate(54).order(ByteOrder.BIG_ENDIAN).apply {
+            put("FORM".toByteArray(Charsets.US_ASCII))
+            putInt(formChunkSize.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            put("AIFF".toByteArray(Charsets.US_ASCII))
+            put("COMM".toByteArray(Charsets.US_ASCII))
+            putInt(18)
+            putShort(channels.toShort())
+            putInt(numFrames.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            putShort(24)
+            put(AiffConverter.encodeExtended80(sampleRate))
+            put("SSND".toByteArray(Charsets.US_ASCII))
+            putInt(ssndChunkSize.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            putInt(0)
+            putInt(0)
+        }.array()
+
+        val inBuf = ByteArray(64 * 1024)
+        val inBb = ByteBuffer.wrap(inBuf).order(ByteOrder.LITTLE_ENDIAN)
+        val outBuf = ByteArray((64 * 1024 / 4) * 3)
+        var copied = 0L
+
+        BufferedOutputStream(FileOutputStream(outputFile), 64 * 1024).use { out ->
+            out.write(header)
+            BufferedInputStream(FileInputStream(floatPcmFile), 64 * 1024).use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(inBuf)
+                    if (read <= 0) break
+                    val samples = read / 4
+                    var op = 0
+                    for (i in 0 until samples) {
+                        val s24 = MultiTrackMixer.floatToInt24Sample(inBb.getFloat(i * 4))
+                        outBuf[op++] = ((s24 shr 16) and 0xFF).toByte()
+                        outBuf[op++] = ((s24 shr 8) and 0xFF).toByte()
+                        outBuf[op++] = (s24 and 0xFF).toByte()
+                    }
+                    out.write(outBuf, 0, op)
+                    copied += samples * 4L
+                    onProgress((copied.toFloat() / inDataSize.coerceAtLeast(1L)).coerceIn(0f, 1f))
+                }
+            }
+            if ((outDataSize and 1L) != 0L) out.write(0)
+            out.flush()
+        }
+        onProgress(1f)
+    }
+
+    /**
+     * Writes spec-compliant TRUE 24-bit lossless FLAC directly from 32-bit float PCM
+     * with valid CRC-8, CRC-16, and exact 24-bit little-endian MD5 signature.
+     */
+    private suspend fun encodeFlac24FromFloat(
+        floatPcmFile: File,
+        outputFile: File,
+        sampleRate: Int,
+        channels: Int,
+        onProgress: (Float) -> Unit,
+    ) {
+        val blockSize = 4096
+        val inBytesPerFrame = channels * 4
+        val totalFrames = floatPcmFile.length() / inBytesPerFrame
+        val md5 = MessageDigest.getInstance("MD5")
+        val inBuf = ByteArray(blockSize * inBytesPerFrame)
+        val inBb = ByteBuffer.wrap(inBuf).order(ByteOrder.LITTLE_ENDIAN)
+        val samples24 = IntArray(blockSize * channels)
+        val md5Buf = ByteArray(blockSize * channels * 3)
+
+        BufferedOutputStream(FileOutputStream(outputFile), 64 * 1024).use { out ->
+            out.write("fLaC".toByteArray())
+            out.write(ByteArray(38))
+
+            var frameNumber = 0L
+            var minFrameSize = Int.MAX_VALUE
+            var maxFrameSize = 0
+            var processedFrames = 0L
+
+            BufferedInputStream(FileInputStream(floatPcmFile), 64 * 1024).use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = readBlockFully(input, inBuf, inBuf.size)
+                    if (read <= 0) break
+                    val aligned = read - (read % inBytesPerFrame)
+                    if (aligned <= 0) break
+
+                    val framesInBlock = aligned / inBytesPerFrame
+                    val sampleCount = framesInBlock * channels
+                    var mp = 0
+                    for (i in 0 until sampleCount) {
+                        val s24 = MultiTrackMixer.floatToInt24Sample(inBb.getFloat(i * 4))
+                        samples24[i] = s24
+                        md5Buf[mp++] = (s24 and 0xFF).toByte()
+                        md5Buf[mp++] = ((s24 shr 8) and 0xFF).toByte()
+                        md5Buf[mp++] = ((s24 shr 16) and 0xFF).toByte()
+                    }
+                    md5.update(md5Buf, 0, mp)
+
+                    val frameBytes = buildVerbatimFlac24Frame(
+                        samples24 = samples24,
+                        frames = framesInBlock,
+                        sampleRate = sampleRate,
+                        channels = channels,
+                        frameNumber = frameNumber,
+                    )
+                    out.write(frameBytes)
+                    minFrameSize = min(minFrameSize, frameBytes.size)
+                    maxFrameSize = max(maxFrameSize, frameBytes.size)
+                    frameNumber++
+                    processedFrames += framesInBlock
+                    onProgress((processedFrames.toFloat() / totalFrames.coerceAtLeast(1L)).coerceIn(0f, 0.99f))
+                }
+            }
+            out.flush()
+
+            val streamInfo = buildStreamInfo(
+                minBlockSize = min(blockSize, totalFrames.toInt().coerceAtLeast(1)),
+                maxBlockSize = blockSize,
+                minFrameSize = if (minFrameSize == Int.MAX_VALUE) 0 else minFrameSize,
+                maxFrameSize = maxFrameSize,
+                sampleRate = sampleRate,
+                channels = channels,
+                bitsPerSample = 24,
+                totalSamples = totalFrames,
+                md5Digest = md5.digest(),
+            )
+            RandomAccessFile(outputFile, "rw").use { raf ->
+                raf.seek(4)
+                raf.write(streamInfo)
+            }
+        }
+        onProgress(1f)
+    }
+
+    private fun buildVerbatimFlac24Frame(
+        samples24: IntArray,
+        frames: Int,
+        sampleRate: Int,
+        channels: Int,
+        frameNumber: Long,
+    ): ByteArray {
+        val header = ArrayList<Byte>(20)
+        header.add(0xFF.toByte())
+        header.add(0xF8.toByte())
+        val bsCode = if (frames == 4096) 0x0C else 0x07
+        val srCode = when (sampleRate) {
+            192000 -> 0x0C
+            176400 -> 0x0E
+            96000 -> 0x0B
+            88200 -> 0x0E
+            48000 -> 0x0A
+            44100 -> 0x09
+            32000 -> 0x08
+            24000 -> 0x07
+            22050 -> 0x06
+            16000 -> 0x05
+            8000 -> 0x04
+            else -> 0x00
+        }
+        header.add(((bsCode shl 4) or srCode).toByte())
+        val chCode = (channels - 1) and 0x0F
+        header.add(((chCode shl 4) or (0x06 shl 1)).toByte()) // 24-bit bpsCode = 0x06
+        header.addAll(encodeUtf8Number(frameNumber).toList())
+        if (bsCode == 0x07) {
+            val n = frames - 1
+            header.add(((n shr 8) and 0xFF).toByte())
+            header.add((n and 0xFF).toByte())
+        }
+        when (srCode) {
+            0x0C -> header.add((sampleRate / 1000).toByte())
+            0x0E -> {
+                val tens = sampleRate / 10
+                header.add(((tens shr 8) and 0xFF).toByte())
+                header.add((tens and 0xFF).toByte())
+            }
+        }
+        val headerArr = header.toByteArray()
+        val crc8 = computeCrc8(headerArr)
+
+        val payloadSize = channels * (1 + frames * 3)
+        val frame = ByteArray(headerArr.size + 1 + payloadSize + 2)
+        System.arraycopy(headerArr, 0, frame, 0, headerArr.size)
+        var pos = headerArr.size
+        frame[pos++] = crc8.toByte()
+
+        for (c in 0 until channels) {
+            frame[pos++] = 0x02 // SUBFRAME_VERBATIM
+            for (f in 0 until frames) {
+                val s24 = samples24[f * channels + c]
+                frame[pos++] = ((s24 shr 16) and 0xFF).toByte()
+                frame[pos++] = ((s24 shr 8) and 0xFF).toByte()
+                frame[pos++] = (s24 and 0xFF).toByte()
+            }
+        }
+        val crc16 = computeCrc16(frame, pos)
+        frame[pos++] = ((crc16 shr 8) and 0xFF).toByte()
+        frame[pos] = (crc16 and 0xFF).toByte()
+        return frame
     }
 
     private fun readBlockFully(input: BufferedInputStream, buffer: ByteArray, length: Int): Int {

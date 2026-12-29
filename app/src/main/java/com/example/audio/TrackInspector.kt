@@ -114,8 +114,9 @@ class TrackInspector(private val context: Context) {
                 }
             }
 
-            // 1b. Convert AIFF / AIFC (uncompressed PCM) to standard WAV for universal Android decoding
+            // 1b. Convert AIFF / AIFC (uncompressed PCM) to standard WAV preserving full bit depth
             if (AiffConverter.isAiffFile(localCopy)) {
+                val aiffInfo = AiffConverter.inspectInfo(localCopy)
                 val convertedWav = File(workDir, "aiff_${UUID.randomUUID()}.wav")
                 if (AiffConverter.convertToWav(localCopy, convertedWav)) {
                     localCopy.delete()
@@ -125,9 +126,9 @@ class TrackInspector(private val context: Context) {
                         extractor.setDataSource(wavTarget.absolutePath)
                         if (extractor.trackCount > 0) {
                             val fmt = extractor.getTrackFormat(0)
-                            val sr = fmt.getIntOrDefault(MediaFormat.KEY_SAMPLE_RATE, 44100)
-                            val ch = fmt.getIntOrDefault(MediaFormat.KEY_CHANNEL_COUNT, 2).coerceIn(1, 16)
-                            val durMs = fmt.getLongOrDefault(MediaFormat.KEY_DURATION, 0L) / 1000L
+                            val sr = aiffInfo?.sampleRate ?: fmt.getIntOrDefault(MediaFormat.KEY_SAMPLE_RATE, 44100)
+                            val ch = (aiffInfo?.channels ?: fmt.getIntOrDefault(MediaFormat.KEY_CHANNEL_COUNT, 2)).coerceIn(1, 16)
+                            val durMs = aiffInfo?.durationMs ?: (fmt.getLongOrDefault(MediaFormat.KEY_DURATION, 0L) / 1000L)
                             val kbps = if (durMs > 0L) ((wavTarget.length() * 8L) / durMs).toInt() else 0
                             return@withContext listOf(
                                 AudioTrackItem(
@@ -149,12 +150,66 @@ class TrackInspector(private val context: Context) {
                             )
                         }
                     } catch (_: Exception) {
-                        wavTarget.delete()
-                        return@withContext emptyList()
+                        // Fall through to pure-Kotlin AIFF metadata fallback
                     } finally {
                         extractor.release()
                     }
+                    if (aiffInfo != null) {
+                        val kbps = if (aiffInfo.durationMs > 0L) {
+                            ((wavTarget.length() * 8L) / aiffInfo.durationMs).toInt()
+                        } else {
+                            0
+                        }
+                        return@withContext listOf(
+                            AudioTrackItem(
+                                id = UUID.randomUUID().toString(),
+                                sourcePath = wavTarget.absolutePath,
+                                sourceFileName = fileName,
+                                containerTrackIndex = 0,
+                                isDemuxedOgg = false,
+                                displayName = fileName.substringBeforeLast('.'),
+                                codecLabel = "AIFF",
+                                mimeType = "audio/raw",
+                                sampleRate = aiffInfo.sampleRate,
+                                channelCount = aiffInfo.channels.coerceIn(1, 16),
+                                durationMs = aiffInfo.durationMs,
+                                bitrateKbps = kbps,
+                                accentIndex = startAccentIndex,
+                                isLoadingWaveform = true,
+                            ),
+                        )
+                    }
                     wavTarget.delete()
+                }
+            }
+
+            // 1c. Direct WAV header support (guarantees 24-bit, 32-bit int, and IEEE float WAV import on all APIs)
+            if (WavPcmReader.isWavFile(localCopy)) {
+                val wavInfo = WavPcmReader.inspectInfo(localCopy)
+                if (wavInfo != null) {
+                    val kbps = if (wavInfo.durationMs > 0L) {
+                        ((localCopy.length() * 8L) / wavInfo.durationMs).toInt()
+                    } else {
+                        0
+                    }
+                    return@withContext listOf(
+                        AudioTrackItem(
+                            id = UUID.randomUUID().toString(),
+                            sourcePath = localCopy.absolutePath,
+                            sourceFileName = fileName,
+                            containerTrackIndex = 0,
+                            isDemuxedOgg = false,
+                            displayName = fileName.substringBeforeLast('.'),
+                            codecLabel = "PCM",
+                            mimeType = "audio/raw",
+                            sampleRate = wavInfo.sampleRate,
+                            channelCount = wavInfo.channels.coerceIn(1, 16),
+                            durationMs = wavInfo.durationMs,
+                            bitrateKbps = kbps,
+                            accentIndex = startAccentIndex,
+                            isLoadingWaveform = true,
+                        ),
+                    )
                 }
             }
 

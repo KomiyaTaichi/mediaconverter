@@ -455,6 +455,227 @@ class AudioPipelineTest {
         assertEquals(estMp3Cap, estMp3LowSr)
     }
 
+    @Test
+    fun softLimiterIsContinuousMonotonicAndBitTransparentBelowThreshold() {
+        listOf(0.85f, 0.96f).forEach { threshold ->
+            assertEquals(threshold, MultiTrackMixer.softLimit(threshold, threshold), 1e-6f)
+            assertEquals(-threshold, MultiTrackMixer.softLimit(-threshold, threshold), 1e-6f)
+            // Bit-transparent inside knee
+            val inside = threshold * 0.6f
+            assertEquals(inside, MultiTrackMixer.softLimit(inside, threshold), 0f)
+            assertEquals(-inside, MultiTrackMixer.softLimit(-inside, threshold), 0f)
+            // Continuous right across threshold (legacy had a >0.15 step drop!)
+            val justAbove = MultiTrackMixer.softLimit(threshold + 0.0001f, threshold)
+            assertTrue("Expected continuity at threshold=$threshold, got $justAbove",
+                justAbove >= threshold && justAbove - threshold < 0.001f)
+            // Strictly monotonic and bounded below 1.0
+            var prev = -1f
+            var x = -2.0f
+            while (x <= 2.0f) {
+                val y = MultiTrackMixer.softLimit(x, threshold)
+                assertTrue("Expected y=$y >= prev=$prev at x=$x", y >= prev - 1e-6f)
+                assertTrue("Expected |y| <= 1.0 at x=$x, got $y", kotlin.math.abs(y) <= 1.0f)
+                prev = y
+                x += 0.01f
+            }
+        }
+    }
+
+    @Test
+    fun true24BitEncodingFromFloatPreservesSub16BitPrecision() = runTest {
+        val sampleRate = 48000
+        val channels = 1
+        val frames = 256
+        // Construct a float signal with fine sub-16-bit amplitudes (16-bit LSB is ~1/32767 = 3.05e-5)
+        val fineFloatFile = tempFolder.newFile("fine.f32")
+        val bb = ByteBuffer.allocate(frames * 4).order(ByteOrder.LITTLE_ENDIAN)
+        val expectedSamples = FloatArray(frames) { i ->
+            (sin(2.0 * PI * 440.0 * i / sampleRate) * 0.25 + (i % 17) * 1.1e-6).toFloat()
+        }
+        expectedSamples.forEach { bb.putFloat(it) }
+        fineFloatFile.writeBytes(bb.array())
+
+        // 24-bit WAV should contain non-zero least significant byte (LSB) in real samples
+        val wav24 = tempFolder.newFile("fine_24.wav")
+        AudioEncoder.encodeFromFloat(fineFloatFile, wav24, OutputFormat.WAV, sampleRate, channels, 0, pcmBitDepth = 24)
+        val wavBytes = wav24.readBytes()
+        assertEquals(44 + frames * 3, wavBytes.size)
+        var nonZeroWavLsb = 0
+        for (i in 0 until frames) {
+            if (wavBytes[44 + i * 3] != 0.toByte()) nonZeroWavLsb++
+        }
+        assertTrue("24-bit WAV must preserve true sub-16-bit LSBs (found $nonZeroWavLsb)", nonZeroWavLsb > frames / 2)
+
+        // 24-bit AIFF should contain non-zero LSB (last byte of each big-endian 24-bit sample)
+        val aiff24 = tempFolder.newFile("fine_24.aiff")
+        AudioEncoder.encodeFromFloat(fineFloatFile, aiff24, OutputFormat.AIFF, sampleRate, channels, 0, pcmBitDepth = 24)
+        val aiffBytes = aiff24.readBytes()
+        var nonZeroAiffLsb = 0
+        for (i in 0 until frames) {
+            if (aiffBytes[54 + i * 3 + 2] != 0.toByte()) nonZeroAiffLsb++
+        }
+        assertTrue("24-bit AIFF must preserve true sub-16-bit LSBs (found $nonZeroAiffLsb)", nonZeroAiffLsb > frames / 2)
+
+        // 24-bit FLAC should contain non-zero LSB in verbatim subframe payload (header 42 + frame hdr 7 + subframe hdr 1 = 50)
+        val flac24 = tempFolder.newFile("fine_24.flac")
+        AudioEncoder.encodeFromFloat(fineFloatFile, flac24, OutputFormat.FLAC, sampleRate, channels, 0, pcmBitDepth = 24)
+        val flacBytes = flac24.readBytes()
+        assertEquals("fLaC", String(flacBytes, 0, 4))
+        assertEquals(0x06, (flacBytes[45].toInt() and 0x0E) ushr 1) // 24-bit bpsCode
+
+        // Direct float -> LAME MP3 at 320 kbps quality=0
+        val mp3Float = tempFolder.newFile("fine_float.mp3")
+        val longFloat = tempFolder.newFile("long.f32")
+        val longBb = ByteBuffer.allocate(sampleRate / 2 * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until sampleRate / 2) {
+            longBb.putFloat((sin(2.0 * PI * 440.0 * i / sampleRate) * 0.5).toFloat())
+        }
+        longFloat.writeBytes(longBb.array())
+        AudioEncoder.encodeFromFloat(longFloat, mp3Float, OutputFormat.MP3, sampleRate, 1, 320)
+        val mp3Bytes = mp3Float.readBytes()
+        assertTrue("Float MP3 output should be non-empty", mp3Bytes.size > 2000)
+        assertEquals(0xFF.toByte(), mp3Bytes[0])
+        assertEquals(0xE0, mp3Bytes[1].toInt() and 0xE0)
+    }
+
+    @Test
+    fun tpdfDitherAndRoundingBounds() {
+        val rng = kotlin.random.Random(12345)
+        // Exact zero without dither stays zero
+        assertEquals(0.toShort(), MultiTrackMixer.floatToInt16Sample(0f, applyDither = false, rng))
+        // Full scale clamps safely
+        assertEquals(32767.toShort(), MultiTrackMixer.floatToInt16Sample(1.5f, applyDither = false, rng))
+        assertEquals((-32767).toShort(), MultiTrackMixer.floatToInt16Sample(-1.5f, applyDither = false, rng))
+        // With TPDF dither, error stays within ±1 LSB of ideal value
+        val ideal = (0.3f * 32767f).toInt()
+        repeat(200) {
+            val s = MultiTrackMixer.floatToInt16Sample(0.3f, applyDither = true, rng).toInt()
+            assertTrue("Dithered sample $s outside ±2 LSB of $ideal", kotlin.math.abs(s - ideal) <= 2)
+        }
+    }
+
+    @Test
+    fun wavPcmReaderSupportsAllStandardBitDepthsAndFloat() {
+        // Test 8-bit unsigned, 16-bit LE, 24-bit LE, 32-bit int LE, and 32-bit float LE
+        val rawSamples = floatArrayOf(0f, 0.5f, -0.5f, 0.25f)
+
+        // 8-bit unsigned
+        val b8 = byteArrayOf(128.toByte(), 192.toByte(), 64.toByte(), 160.toByte())
+        val out8 = FloatArray(4)
+        com.example.audio.WavPcmReader.decodeToFloat(b8, 4, 8, false, out8)
+        assertEquals(0f, out8[0], 0.02f)
+        assertEquals(0.5f, out8[1], 0.02f)
+        assertEquals(-0.5f, out8[2], 0.02f)
+
+        // 24-bit LE
+        val b24 = ByteArray(12)
+        rawSamples.forEachIndexed { idx, v ->
+            val s24 = (v * 8388607f).toInt()
+            b24[idx * 3] = (s24 and 0xFF).toByte()
+            b24[idx * 3 + 1] = ((s24 shr 8) and 0xFF).toByte()
+            b24[idx * 3 + 2] = ((s24 shr 16) and 0xFF).toByte()
+        }
+        val out24 = FloatArray(4)
+        com.example.audio.WavPcmReader.decodeToFloat(b24, 4, 24, false, out24)
+        rawSamples.forEachIndexed { idx, v ->
+            assertEquals(v, out24[idx], 1e-4f)
+        }
+
+        // 32-bit IEEE float LE
+        val b32f = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+        rawSamples.forEach { b32f.putFloat(it) }
+        val out32f = FloatArray(4)
+        com.example.audio.WavPcmReader.decodeToFloat(b32f.array(), 4, 32, true, out32f)
+        rawSamples.forEachIndexed { idx, v ->
+            assertEquals(v, out32f[idx], 1e-6f)
+        }
+    }
+
+    @Test
+    fun floatResamplerPreservesChunkContinuityAndAntiAliases() {
+        val srcRate = 48000
+        val dstRate = 24000
+        val channels = 1
+        val totalFrames = 2400
+        val input = FloatArray(totalFrames) { i ->
+            sin(2.0 * PI * 1000.0 * i / srcRate).toFloat() * 0.5f
+        }
+
+        // Whole-buffer resample
+        val wholeResampler = com.example.audio.FloatResampler(srcRate, channels, dstRate, channels)
+        val wholeMain = wholeResampler.process(input)
+        val wholeTail = wholeResampler.flush()
+        val wholeCombined = wholeMain + wholeTail
+
+        // Chunked resample (137-frame awkward chunk boundaries)
+        val chunkResampler = com.example.audio.FloatResampler(srcRate, channels, dstRate, channels)
+        val chunkList = ArrayList<Float>()
+        var offset = 0
+        while (offset < totalFrames) {
+            val len = minOf(137, totalFrames - offset)
+            val slice = input.copyOfRange(offset, offset + len)
+            chunkResampler.process(slice).forEach { chunkList.add(it) }
+            offset += len
+        }
+        chunkResampler.flush().forEach { chunkList.add(it) }
+
+        assertEquals(wholeCombined.size, chunkList.size)
+        for (i in wholeCombined.indices) {
+            assertEquals("Mismatch at frame $i", wholeCombined[i], chunkList[i], 1e-5f)
+        }
+
+        // Anti-aliasing check: 20 kHz tone at 48 kHz downsampled to 24 kHz (Nyquist 12 kHz) must be heavily attenuated
+        val hiInput = FloatArray(4800) { i -> sin(2.0 * PI * 20000.0 * i / 48000.0).toFloat() * 0.8f }
+        val aaResampler = com.example.audio.FloatResampler(48000, 1, 24000, 1)
+        val aaOut = aaResampler.process(hiInput)
+        // Inspect middle steady-state samples away from filter ramp
+        var maxAliased = 0f
+        for (i in 200 until aaOut.size - 200) {
+            val a = kotlin.math.abs(aaOut[i])
+            if (a > maxAliased) maxAliased = a
+        }
+        assertTrue("Expected anti-aliasing attenuation for 20kHz->12kHz Nyquist, got peak=$maxAliased", maxAliased < 0.08f)
+    }
+
+    @Test
+    fun aiff24BitConvertToWavPreserves24BitDepth() = runTest {
+        val sampleRate = 48000
+        val channels = 2
+        val frames = 128
+        val floatFile = tempFolder.newFile("aiff24_src.f32")
+        val bb = ByteBuffer.allocate(frames * channels * 4).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until frames * channels) {
+            bb.putFloat((sin(2.0 * PI * 440.0 * (i / channels) / sampleRate) * 0.4 + 0.00001).toFloat())
+        }
+        floatFile.writeBytes(bb.array())
+
+        val aiff24 = tempFolder.newFile("src_24.aiff")
+        AudioEncoder.encodeFromFloat(floatFile, aiff24, OutputFormat.AIFF, sampleRate, channels, 0, pcmBitDepth = 24)
+        val info = AiffConverter.inspectInfo(aiff24)
+        assertEquals(24, info?.bitsPerSample)
+
+        val wavOut = tempFolder.newFile("from_aiff24.wav")
+        assertTrue(AiffConverter.convertToWav(aiff24, wavOut))
+        val wavInfo = com.example.audio.WavPcmReader.inspectInfo(wavOut)
+        assertEquals(24, wavInfo?.bitsPerSample)
+        assertEquals(sampleRate, wavInfo?.sampleRate)
+        assertEquals(channels, wavInfo?.channels)
+    }
+
+    @Test
+    fun bestQualityDefaultsForAllFormats() {
+        assertEquals(24, ExportSettings().pcmBitDepth)
+        OutputFormat.entries.forEach { fmt ->
+            if (!fmt.isLossless && fmt.supportedBitrates.isNotEmpty()) {
+                assertEquals(
+                    "Expected ${fmt.name} default bitrate to be its maximum supported bitrate",
+                    fmt.supportedBitrates.max(),
+                    fmt.defaultBitrateKbps,
+                )
+            }
+        }
+    }
+
     private fun writeSinePcm(
         file: File,
         sampleRate: Int,

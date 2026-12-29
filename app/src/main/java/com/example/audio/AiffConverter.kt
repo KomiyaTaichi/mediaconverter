@@ -30,6 +30,72 @@ object AiffConverter {
         }.getOrDefault(false)
     }
 
+    data class AiffInfo(
+        val sampleRate: Int,
+        val channels: Int,
+        val bitsPerSample: Int,
+        val numSampleFrames: Long,
+        val durationMs: Long,
+    )
+
+    fun inspectInfo(file: File): AiffInfo? {
+        if (!isAiffFile(file)) return null
+        return runCatching {
+            var channels = 0
+            var numSampleFrames = 0L
+            var bitsPerSample = 0
+            var sampleRate = 44100
+            var supported = true
+
+            DataInputStream(BufferedInputStream(FileInputStream(file), 16 * 1024)).use { dis ->
+                dis.skipBytes(8)
+                val formTypeBytes = ByteArray(4)
+                dis.readFully(formTypeBytes)
+                val formType = String(formTypeBytes, Charsets.US_ASCII)
+                var pos = 12L
+                val totalLen = file.length()
+
+                while (pos + 8 <= totalLen) {
+                    val idBytes = ByteArray(4)
+                    if (dis.read(idBytes) != 4) break
+                    val chunkId = String(idBytes, Charsets.US_ASCII)
+                    val chunkSize = dis.readInt().toLong() and 0xFFFFFFFFL
+                    pos += 8L
+
+                    if (chunkId == "COMM") {
+                        channels = dis.readUnsignedShort()
+                        numSampleFrames = dis.readInt().toLong() and 0xFFFFFFFFL
+                        bitsPerSample = dis.readUnsignedShort()
+                        val extRate = ByteArray(10)
+                        dis.readFully(extRate)
+                        sampleRate = decodeExtended80(extRate).toInt().coerceIn(8000, 192000)
+                        if (formType == "AIFC" && chunkSize >= 22L) {
+                            val compBytes = ByteArray(4)
+                            dis.readFully(compBytes)
+                            val comp = String(compBytes, Charsets.US_ASCII)
+                            if (comp != "sowt" && !comp.equals("NONE", ignoreCase = true)) {
+                                supported = false
+                            }
+                        }
+                        break
+                    } else {
+                        skipFully(dis, chunkSize)
+                        pos += chunkSize
+                    }
+                    if ((chunkSize and 1L) != 0L && pos < totalLen) {
+                        skipFully(dis, 1L)
+                        pos += 1L
+                    }
+                }
+            }
+
+            if (!supported || channels !in 1..16 || numSampleFrames <= 0L) return@runCatching null
+            if (bitsPerSample !in listOf(8, 16, 24, 32)) return@runCatching null
+            val durationMs = (numSampleFrames * 1000L) / sampleRate.coerceAtLeast(1)
+            AiffInfo(sampleRate, channels, bitsPerSample, numSampleFrames, durationMs)
+        }.getOrNull()
+    }
+
     fun convertToWav(inputFile: File, outputWav: File): Boolean {
         if (!isAiffFile(inputFile)) return false
         return runCatching {
@@ -108,12 +174,16 @@ object AiffConverter {
                 }
             }
 
-            if (channels !in 1..8 || numSampleFrames <= 0L || ssndOffset < 0L) return@runCatching false
-            if (bitsPerSample != 8 && bitsPerSample != 16 && bitsPerSample != 24) return@runCatching false
+            if (channels !in 1..16 || numSampleFrames <= 0L || ssndOffset < 0L) return@runCatching false
+            if (bitsPerSample != 8 && bitsPerSample != 16 && bitsPerSample != 24 && bitsPerSample != 32) {
+                return@runCatching false
+            }
 
-            val bytesPerSample = bitsPerSample / 8
-            val totalSamples = (ssndSize / bytesPerSample).coerceAtMost(numSampleFrames * channels)
-            val pcmOutSize = totalSamples * 2L
+            val inBytesPerSample = bitsPerSample / 8
+            val outBitsPerSample = if (bitsPerSample == 8) 16 else bitsPerSample
+            val outBytesPerSample = outBitsPerSample / 8
+            val totalSamples = (ssndSize / inBytesPerSample).coerceAtMost(numSampleFrames * channels)
+            val pcmOutSize = totalSamples * outBytesPerSample.toLong()
 
             val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
                 put("RIFF".toByteArray(Charsets.US_ASCII))
@@ -124,9 +194,9 @@ object AiffConverter {
                 putShort(1) // PCM
                 putShort(channels.toShort())
                 putInt(sampleRate)
-                putInt(sampleRate * channels * 2)
-                putShort((channels * 2).toShort())
-                putShort(16)
+                putInt(sampleRate * channels * outBytesPerSample)
+                putShort((channels * outBytesPerSample).toShort())
+                putShort(outBitsPerSample.toShort())
                 put("data".toByteArray(Charsets.US_ASCII))
                 putInt(pcmOutSize.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             }.array()
@@ -137,19 +207,19 @@ object AiffConverter {
                 BufferedOutputStream(FileOutputStream(outputWav), 64 * 1024).use { out ->
                     out.write(header)
                     val inBuf = ByteArray(16 * 1024)
-                    val outBuf = ByteArray((16 * 1024 / bytesPerSample) * 2)
+                    val outBuf = ByteArray((16 * 1024 / inBytesPerSample) * outBytesPerSample)
                     var remainingSamples = totalSamples
                     while (remainingSamples > 0L) {
-                        val toReadSamples = minOf(remainingSamples, (inBuf.size / bytesPerSample).toLong()).toInt()
-                        val toReadBytes = toReadSamples * bytesPerSample
+                        val toReadSamples = minOf(remainingSamples, (inBuf.size / inBytesPerSample).toLong()).toInt()
+                        val toReadBytes = toReadSamples * inBytesPerSample
                         val read = readFully(input, inBuf, toReadBytes)
-                        if (read < bytesPerSample) break
-                        val actualSamples = read / bytesPerSample
+                        if (read < inBytesPerSample) break
+                        val actualSamples = read / inBytesPerSample
                         var op = 0
                         when (bitsPerSample) {
                             8 -> {
                                 for (i in 0 until actualSamples) {
-                                    // AIFF 8-bit PCM is signed
+                                    // AIFF 8-bit PCM is signed -> widen losslessly to 16-bit LE
                                     val s = inBuf[i].toInt() shl 8
                                     outBuf[op++] = (s and 0xFF).toByte()
                                     outBuf[op++] = ((s shr 8) and 0xFF).toByte()
@@ -162,7 +232,6 @@ object AiffConverter {
                                         outBuf[op++] = inBuf[ip]
                                         outBuf[op++] = inBuf[ip + 1]
                                     } else {
-                                        // Big-endian -> little-endian
                                         outBuf[op++] = inBuf[ip + 1]
                                         outBuf[op++] = inBuf[ip]
                                     }
@@ -172,10 +241,28 @@ object AiffConverter {
                                 for (i in 0 until actualSamples) {
                                     val ip = i * 3
                                     if (isLittleEndian) {
-                                        // Keep top 16 bits
+                                        outBuf[op++] = inBuf[ip]
                                         outBuf[op++] = inBuf[ip + 1]
                                         outBuf[op++] = inBuf[ip + 2]
                                     } else {
+                                        // Full 24-bit big-endian [MSB, MID, LSB] -> little-endian [LSB, MID, MSB]
+                                        outBuf[op++] = inBuf[ip + 2]
+                                        outBuf[op++] = inBuf[ip + 1]
+                                        outBuf[op++] = inBuf[ip]
+                                    }
+                                }
+                            }
+                            32 -> {
+                                for (i in 0 until actualSamples) {
+                                    val ip = i * 4
+                                    if (isLittleEndian) {
+                                        outBuf[op++] = inBuf[ip]
+                                        outBuf[op++] = inBuf[ip + 1]
+                                        outBuf[op++] = inBuf[ip + 2]
+                                        outBuf[op++] = inBuf[ip + 3]
+                                    } else {
+                                        outBuf[op++] = inBuf[ip + 3]
+                                        outBuf[op++] = inBuf[ip + 2]
                                         outBuf[op++] = inBuf[ip + 1]
                                         outBuf[op++] = inBuf[ip]
                                     }

@@ -60,7 +60,7 @@ object Mp3Encoder {
             gfp.out_samplerate = safeSampleRate
             gfp.brate = safeBitrate
             gfp.VBR = VbrMode.vbr_off
-            gfp.quality = 2
+            gfp.quality = 0 // 0 = highest LAME psychoacoustic quality
             gfp.mode = if (safeChannels == 1) MPEGMode.MONO else MPEGMode.JOINT_STEREO
             gfp.bWriteVbrTag = false
             gfp.write_id3tag_automatic = false
@@ -127,6 +127,104 @@ object Mp3Encoder {
         } finally {
             runCatching { lame.lame_close(gfp) }
         }
+    }
+
+    /**
+     * Direct 32-bit IEEE float LE -> LAME MP3 encoder at quality=0 (best).
+     * Avoids intermediate 16-bit quantization so the psychoacoustic model sees full dynamic resolution.
+     */
+    suspend fun encodeFromFloat(
+        floatPcmFile: File,
+        outputFile: File,
+        sampleRate: Int,
+        channels: Int,
+        bitrateKbps: Int,
+        onProgress: (Float) -> Unit = {},
+    ) {
+        val safeChannels = channels.coerceIn(1, 2)
+        val safeSampleRate = coerceMp3SampleRate(sampleRate)
+        val maxBitrate = if (safeSampleRate < 32000) 160 else 320
+        val safeBitrate = bitrateKbps.coerceIn(32, maxBitrate)
+
+        val lame = createWiredLame()
+        val gfp = lame.lame_init()
+            ?: throw IllegalStateException("無法初始化 MP3 編碼器")
+
+        try {
+            gfp.num_channels = safeChannels
+            gfp.in_samplerate = safeSampleRate
+            gfp.out_samplerate = safeSampleRate
+            gfp.brate = safeBitrate
+            gfp.VBR = VbrMode.vbr_off
+            gfp.quality = 0 // 0 = highest LAME psychoacoustic quality
+            gfp.mode = if (safeChannels == 1) MPEGMode.MONO else MPEGMode.JOINT_STEREO
+            gfp.bWriteVbrTag = false
+            gfp.write_id3tag_automatic = false
+
+            val initRc = lame.lame_init_params(gfp)
+            if (initRc < 0) {
+                throw IllegalStateException("MP3 編碼參數無效 (code=$initRc, sr=$safeSampleRate, ch=$safeChannels, kbps=$safeBitrate)")
+            }
+
+            val bytesPerFrame = safeChannels * 4
+            val totalBytes = floatPcmFile.length().coerceAtLeast(1L)
+            val pcmBuf = ByteArray(CHUNK_FRAMES * bytesPerFrame)
+            val left = IntArray(CHUNK_FRAMES)
+            val right = if (safeChannels == 2) IntArray(CHUNK_FRAMES) else left
+            val mp3Buf = ByteArray(MP3_BUFFER_SIZE)
+            var bytesReadTotal = 0L
+
+            BufferedOutputStream(FileOutputStream(outputFile), 64 * 1024).use { out ->
+                BufferedInputStream(FileInputStream(floatPcmFile), 64 * 1024).use { input ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = readAvailableFrames(input, pcmBuf, bytesPerFrame)
+                        if (read <= 0) break
+                        val frames = read / bytesPerFrame
+
+                        val bb = ByteBuffer.wrap(pcmBuf, 0, read).order(ByteOrder.LITTLE_ENDIAN)
+                        if (safeChannels == 1) {
+                            for (i in 0 until frames) {
+                                left[i] = floatToInt32(bb.getFloat(i * 4))
+                            }
+                        } else {
+                            for (i in 0 until frames) {
+                                val base = i * 8
+                                left[i] = floatToInt32(bb.getFloat(base))
+                                right[i] = floatToInt32(bb.getFloat(base + 4))
+                            }
+                        }
+
+                        val encoded = lame.lame_encode_buffer_int(
+                            gfp, left, right, frames, mp3Buf, 0, mp3Buf.size,
+                        )
+                        if (encoded < 0) {
+                            throw IllegalStateException("MP3 編碼失敗 (code=$encoded)")
+                        }
+                        if (encoded > 0) {
+                            out.write(mp3Buf, 0, encoded)
+                        }
+
+                        bytesReadTotal += read
+                        onProgress((bytesReadTotal.toFloat() / totalBytes).coerceIn(0f, 0.96f))
+                    }
+                }
+
+                val flushed = lame.lame_encode_flush(gfp, mp3Buf, 0, mp3Buf.size)
+                if (flushed > 0) {
+                    out.write(mp3Buf, 0, flushed)
+                }
+                out.flush()
+            }
+            onProgress(1f)
+        } finally {
+            runCatching { lame.lame_close(gfp) }
+        }
+    }
+
+    private fun floatToInt32(value: Float): Int {
+        val clamped = if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
+        return (clamped * 2147483647.0).toLong().coerceIn(-2147483648L, 2147483647L).toInt()
     }
 
     private fun createWiredLame(): Lame {

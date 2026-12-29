@@ -133,6 +133,18 @@
     <string name="settings_language_title">Language</string>
     <string name="settings_language_system">System Default</string>
     <string name="settings_language_desc">Switch app display language immediately</string>
+    <string name="settings_project_link_title">Project Repository</string>
+    <string name="settings_project_link_desc">View source code and report issues on GitHub</string>
+    <string name="settings_project_open_failed">Unable to open browser for project link</string>
+    <string name="settings_appearance_title">Appearance</string>
+    <string name="settings_theme_system">System</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_pure_black_title">Pure Black Dark Mode</string>
+    <string name="settings_pure_black_desc">Uses true black (#000000) background in dark mode for OLED displays</string>
+    <string name="settings_dynamic_color_title">Dynamic Color (Monet)</string>
+    <string name="settings_dynamic_color_desc">Adapts app colors from your wallpaper palette (Android 12+)</string>
+    <string name="settings_dynamic_color_unsupported">Dynamic color requires Android 12 or higher</string>
 
     <!-- History -->
     <string name="label_count_suffix">%1$d items</string>
@@ -176,6 +188,14 @@
     <string name="toast_imported_tracks">Imported %1$d tracks</string>
     <string name="delete_confirm_title">Delete this converted file?</string>
     <string name="delete_confirm_desc">Removes the task entry and cached file “%1$s”.</string>
+    <string name="toast_task_queued">Queued in background: %1$s</string>
+    <string name="toast_task_completed">Conversion complete: %1$s</string>
+    <string name="action_view_tasks">View Tasks</string>
+    <string name="notif_channel_progress">Conversion Progress</string>
+    <string name="notif_channel_done">Conversion Complete</string>
+    <string name="notif_converting_title">Converting in background (%1$d)</string>
+    <string name="notif_complete_title">Conversion Complete</string>
+    <string name="notif_failed_title">Conversion Failed</string>
     <string name="cd_studio_hero">Illustration of multiple audio waveforms merging into a single signal</string>
     <string name="cd_expand_track">Expand or collapse track controls</string>
     <string name="cd_remove_track">Remove track</string>

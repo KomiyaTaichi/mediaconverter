@@ -51,6 +51,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,13 +87,15 @@ fun HistoryScreen(
     activeJobs: List<ActiveConversionJob>,
     records: List<ConvertedRecordEntity>,
     playbackState: PlaybackState,
-    onCancelActiveJob: () -> Unit,
+    onCancelActiveJob: (String) -> Unit,
     onTogglePlay: (ConvertedRecordEntity) -> Unit,
     onSeek: (Long) -> Unit,
     onStopPlayback: () -> Unit,
     onSaveToDevice: (ConvertedRecordEntity) -> Unit,
     onShare: (ConvertedRecordEntity) -> Unit,
     onDeleteRequest: (ConvertedRecordEntity) -> Unit,
+    requestedTab: ConversionStatus? = null,
+    onRequestedTabConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val dateFormat = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()) }
@@ -103,7 +106,18 @@ fun HistoryScreen(
         records.filter { it.status == ConversionStatus.FAILED.name }
     }
 
-    var selectedTab by rememberSaveable { mutableStateOf(ConversionStatus.COMPLETED) }
+    var selectedTab by rememberSaveable {
+        mutableStateOf(
+            if (activeJobs.isNotEmpty()) ConversionStatus.IN_PROGRESS else ConversionStatus.COMPLETED,
+        )
+    }
+
+    LaunchedEffect(requestedTab) {
+        if (requestedTab != null) {
+            selectedTab = requestedTab
+            onRequestedTabConsumed()
+        }
+    }
 
     val totalCount = activeJobs.size + records.size
 
@@ -243,7 +257,7 @@ fun HistoryScreen(
                                     ActiveJobCard(
                                         job = job,
                                         dateFormat = dateFormat,
-                                        onCancel = onCancelActiveJob,
+                                        onCancel = { onCancelActiveJob(job.id) },
                                         modifier = Modifier.animateItem(),
                                     )
                                 }

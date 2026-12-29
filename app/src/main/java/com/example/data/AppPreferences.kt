@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -26,10 +27,26 @@ enum class AppLanguage(val tag: String, val nativeLabel: String) {
     }
 }
 
+enum class ThemeMode(val key: String) {
+    SYSTEM("system"),
+    LIGHT("light"),
+    DARK("dark"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): ThemeMode {
+            return entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: DARK
+        }
+    }
+}
+
 data class UserPreferences(
     val language: AppLanguage = AppLanguage.SYSTEM,
     val outputFolderUri: String? = null,
     val outputFolderName: String? = null,
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val usePureBlackDark: Boolean = false,
+    val useDynamicColor: Boolean = false,
 )
 
 class AppPreferences(private val context: Context) {
@@ -38,6 +55,9 @@ class AppPreferences(private val context: Context) {
         val LANGUAGE_TAG = stringPreferencesKey("language_tag")
         val OUTPUT_FOLDER_URI = stringPreferencesKey("output_folder_uri")
         val OUTPUT_FOLDER_NAME = stringPreferencesKey("output_folder_name")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val USE_PURE_BLACK_DARK = booleanPreferencesKey("use_pure_black_dark")
+        val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
     }
 
     val preferences: Flow<UserPreferences> = context.appDataStore.data.map { prefs ->
@@ -45,6 +65,9 @@ class AppPreferences(private val context: Context) {
             language = AppLanguage.fromTag(prefs[Keys.LANGUAGE_TAG]),
             outputFolderUri = prefs[Keys.OUTPUT_FOLDER_URI],
             outputFolderName = prefs[Keys.OUTPUT_FOLDER_NAME],
+            themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE]),
+            usePureBlackDark = prefs[Keys.USE_PURE_BLACK_DARK] ?: false,
+            useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
         )
     }
 
@@ -65,6 +88,24 @@ class AppPreferences(private val context: Context) {
         context.appDataStore.edit { prefs ->
             prefs.remove(Keys.OUTPUT_FOLDER_URI)
             prefs.remove(Keys.OUTPUT_FOLDER_NAME)
+        }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.THEME_MODE] = mode.key
+        }
+    }
+
+    suspend fun setPureBlackDark(enabled: Boolean) {
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.USE_PURE_BLACK_DARK] = enabled
+        }
+    }
+
+    suspend fun setDynamicColor(enabled: Boolean) {
+        context.appDataStore.edit { prefs ->
+            prefs[Keys.USE_DYNAMIC_COLOR] = enabled
         }
     }
 }

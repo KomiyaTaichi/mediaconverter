@@ -18,6 +18,7 @@ import com.example.data.AppPreferences
 import com.example.data.ConvertedRecordEntity
 import com.example.data.ConvertedRecordRepository
 import com.example.data.OpusMixDatabase
+import com.example.data.ThemeMode
 import com.example.data.UserPreferences
 import com.example.model.AudioTrackItem
 import com.example.model.ChannelMode
@@ -29,11 +30,12 @@ import com.example.model.MergeMode
 import com.example.model.OutputFormat
 import com.example.model.PlaybackState
 import com.example.model.SampleRateMode
+import com.example.service.ConversionEvent
+import com.example.service.ConversionManager
 import com.example.util.LocaleHelper
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,7 +45,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
-import java.util.UUID
 
 data class ActiveConversionJob(
     val id: String,
@@ -117,6 +118,7 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
     )
     private val appPreferences = AppPreferences(appContext)
     private val previewPlayer = AudioPreviewPlayer(viewModelScope)
+    private val conversionManager = ConversionManager.getInstance(appContext)
 
     private val _uiState = MutableStateFlow(OpusMixUiState())
     val uiState: StateFlow<OpusMixUiState> = _uiState.asStateFlow()
@@ -137,17 +139,10 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
 
     val playbackState: StateFlow<PlaybackState> = previewPlayer.state
 
-    private val _activeJobs = MutableStateFlow<List<ActiveConversionJob>>(emptyList())
-    val activeJobs: StateFlow<List<ActiveConversionJob>> = _activeJobs.asStateFlow()
+    val activeJobs: StateFlow<List<ActiveConversionJob>> = conversionManager.activeJobs
+    val conversionEvents: SharedFlow<ConversionEvent> = conversionManager.events
 
-    private var conversionJob: Job? = null
     private var nextAccentIndex = 0
-
-    private val convertedDir: File
-        get() = File(appContext.filesDir, "converted").apply { mkdirs() }
-
-    private val workDir: File
-        get() = File(appContext.cacheDir, "audio_work").apply { mkdirs() }
 
     private fun localizedCtx() = LocaleHelper.wrapContext(appContext, userPreferences.value.language)
 
@@ -156,6 +151,28 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
             appPreferences.setLanguage(language)
             LocaleHelper.syncPlatformLocale(appContext, language)
         }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            appPreferences.setThemeMode(mode)
+        }
+    }
+
+    fun setPureBlackDark(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferences.setPureBlackDark(enabled)
+        }
+    }
+
+    fun setDynamicColor(enabled: Boolean) {
+        viewModelScope.launch {
+            appPreferences.setDynamicColor(enabled)
+        }
+    }
+
+    fun showSnackbar(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
     }
 
     fun setOutputFolder(treeUri: Uri) {
@@ -366,16 +383,14 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 old.sampleRate
             }
-            val newBitrate = when {
-                format.isLossless -> 0
-                old.bitrateKbps in format.supportedBitrates -> old.bitrateKbps
-                else -> format.defaultBitrateKbps
-            }
+            val newBitrate = if (format.isLossless) 0 else format.defaultBitrateKbps
+            val newBitDepth = format.supportedBitDepths.maxOrNull() ?: old.pcmBitDepth
             state.copy(
                 exportSettings = old.copy(
                     format = format,
                     sampleRate = coercedRate,
                     bitrateKbps = newBitrate,
+                    pcmBitDepth = newBitDepth,
                 ),
             )
         }
@@ -463,294 +478,23 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val prefsSnapshot = userPreferences.value
-        val jobId = UUID.randomUUID().toString()
-        val safeRatePre = FormatSupport.resolveOutputSampleRate(
-            settings.sampleRateMode,
-            settings.sampleRate,
-            activeTracks,
-            selectedFormat,
-        ).resolvedSampleRate
-        val safeChannelsPre = FormatSupport.resolveOutputChannels(
-            settings.channelMode,
-            activeTracks,
-            selectedFormat,
-        ).resolvedChannels
-        val safeBitDepth = if (selectedFormat.supportedBitDepths.contains(settings.pcmBitDepth)) {
-            settings.pcmBitDepth
-        } else {
-            16
-        }
-        val fallbackNamePre = lctx.getString(R.string.default_output_filename)
-        val safeBaseNamePre = FormatSupport.sanitizeFileName(settings.outputFileName, fallback = fallbackNamePre)
-        val mergeModeLabel = if (settings.mergeMode == MergeMode.OVERLAY) {
-            lctx.getString(R.string.merge_mode_overlay)
-        } else {
-            lctx.getString(R.string.merge_mode_concat)
-        }
-        val previewTracksPre = activeTracks.take(3).joinToString("、") { it.displayName }
-        val sourceSummaryPre = if (activeTracks.size > 3) {
-            lctx.getString(R.string.label_more_tracks, previewTracksPre, activeTracks.size)
-        } else {
-            previewTracksPre
-        }
-        val effectiveBitrate = if (selectedFormat.isLossless) {
-            FormatSupport.losslessBitrateKbps(safeRatePre, safeChannelsPre, safeBitDepth)
-        } else {
-            settings.bitrateKbps
-        }
-
-        fun updateActiveJobProgress(stage: ConversionStage, progress: Float, detail: String) {
-            val cp = ConversionProgress(stage = stage, progress = progress, statusDetail = detail)
-            _uiState.update { it.copy(conversionProgress = cp) }
-            _activeJobs.update { list ->
-                list.map { j ->
-                    if (j.id == jobId) j.copy(stage = stage, progress = progress, statusDetail = detail) else j
-                }
-            }
-        }
-
         previewPlayer.stop()
-        conversionJob?.cancel()
-        _activeJobs.update {
-            listOf(
-                ActiveConversionJob(
-                    id = jobId,
-                    fileName = "$safeBaseNamePre.${selectedFormat.extension}",
-                    formatName = selectedFormat.shortLabel,
-                    sampleRate = safeRatePre,
-                    channels = safeChannelsPre,
-                    bitrateKbps = effectiveBitrate,
-                    mergeMode = mergeModeLabel,
-                    trackCount = activeTracks.size,
-                    sourceSummary = sourceSummaryPre,
-                    stage = ConversionStage.DECODING,
-                    progress = 0f,
-                    statusDetail = "1/${activeTracks.size}",
-                ),
-            ) + it
-        }
-        conversionJob = viewModelScope.launch {
-            val tempFiles = mutableListOf<File>()
-            var outputFile: File? = null
-            var folderSaveFailed = false
-            try {
-                val safeRate = safeRatePre
-                val safeChannels = safeChannelsPre
-                val targetFile = uniqueOutputFile(safeBaseNamePre, selectedFormat.extension)
-                outputFile = targetFile
-                _activeJobs.update { list ->
-                    list.map { j -> if (j.id == jobId) j.copy(fileName = targetFile.name) else j }
-                }
+        conversionManager.enqueue(
+            activeTracks = activeTracks,
+            settings = settings,
+            selectedFormat = selectedFormat,
+            outputFolderUri = prefsSnapshot.outputFolderUri,
+            outputFolderName = prefsSnapshot.outputFolderName,
+            language = prefsSnapshot.language,
+        )
+    }
 
-                val resultRecord = withContext(Dispatchers.IO) {
-                    val decodedSources = mutableListOf<MultiTrackMixer.TrackPcmSource>()
-                    val totalTracks = activeTracks.size
-
-                    // Stage 1: Decode each active track to normalized PCM
-                    activeTracks.forEachIndexed { idx, track ->
-                        val pcmFile = File(workDir, "dec_${UUID.randomUUID()}.pcm")
-                        tempFiles.add(pcmFile)
-                        updateActiveJobProgress(
-                            stage = ConversionStage.DECODING,
-                            progress = idx.toFloat() / totalTracks,
-                            detail = "${idx + 1}/$totalTracks · ${track.displayName}",
-                        )
-                        val info = AudioDecoder.decodeTrackToPcm(
-                            track = track,
-                            outputPcmFile = pcmFile,
-                            targetSampleRate = safeRate,
-                            targetChannels = safeChannels,
-                            onProgress = { p ->
-                                updateActiveJobProgress(
-                                    stage = ConversionStage.DECODING,
-                                    progress = (idx + p) / totalTracks,
-                                    detail = "${idx + 1}/$totalTracks · ${track.displayName}",
-                                )
-                            },
-                        )
-                        if (info.frameCount > 0L) {
-                            decodedSources.add(
-                                MultiTrackMixer.TrackPcmSource(
-                                    track = track,
-                                    pcmFile = info.pcmFile,
-                                    frameCount = info.frameCount,
-                                ),
-                            )
-                        }
-                    }
-
-                    if (decodedSources.isEmpty()) {
-                        throw IllegalStateException(lctx.getString(R.string.error_decode_empty))
-                    }
-
-                    // Stage 2: Mix & master
-                    val mixedPcm = File(workDir, "mix_${UUID.randomUUID()}.pcm")
-                    tempFiles.add(mixedPcm)
-                    updateActiveJobProgress(
-                        stage = ConversionStage.MIXING,
-                        progress = 0f,
-                        detail = if (settings.mergeMode == MergeMode.OVERLAY) {
-                            lctx.getString(R.string.status_mixing_overlay, decodedSources.size)
-                        } else {
-                            lctx.getString(R.string.status_mixing_concat, decodedSources.size)
-                        },
-                    )
-                    val mixResult = MultiTrackMixer.mix(
-                        sources = decodedSources,
-                        outputPcmFile = mixedPcm,
-                        sampleRate = safeRate,
-                        channels = safeChannels,
-                        mergeMode = settings.mergeMode,
-                        enableSoftLimiter = settings.enableSoftLimiter,
-                        enableNormalize = settings.enableNormalize,
-                        onProgress = { p ->
-                            updateActiveJobProgress(
-                                stage = ConversionStage.MIXING,
-                                progress = p,
-                                detail = lctx.getString(R.string.status_mixing_float, decodedSources.size),
-                            )
-                        },
-                    )
-
-                    if (mixResult.totalFrames <= 0L) {
-                        throw IllegalStateException(lctx.getString(R.string.error_mix_empty))
-                    }
-
-                    // Stage 3: Encode to selected format
-                    val encodeDetail = if (selectedFormat.supportedBitDepths.isNotEmpty()) {
-                        "${selectedFormat.displayName} · ${FormatSupport.formatSampleRate(safeRate)} · ${safeBitDepth}-bit"
-                    } else {
-                        "${selectedFormat.displayName} · ${FormatSupport.formatSampleRate(safeRate)}"
-                    }
-                    updateActiveJobProgress(
-                        stage = ConversionStage.ENCODING,
-                        progress = 0f,
-                        detail = encodeDetail,
-                    )
-                    AudioEncoder.encode(
-                        pcmFile = mixResult.mixedPcmFile,
-                        outputFile = targetFile,
-                        format = selectedFormat,
-                        sampleRate = safeRate,
-                        channels = safeChannels,
-                        bitrateKbps = if (selectedFormat.isLossless) 0 else settings.bitrateKbps,
-                        pcmBitDepth = safeBitDepth,
-                        onProgress = { p ->
-                            updateActiveJobProgress(
-                                stage = ConversionStage.ENCODING,
-                                progress = p,
-                                detail = encodeDetail,
-                            )
-                        },
-                    )
-
-                    // Stage 4: Auto-copy to unified output folder if configured
-                    var savedFolderName: String? = null
-                    var savedDocUri: String? = null
-                    val folderUriStr = prefsSnapshot.outputFolderUri
-                    if (!folderUriStr.isNullOrBlank()) {
-                        val copyRes = OutputFolderWriter.copyFileIntoFolder(
-                            context = appContext,
-                            treeUri = Uri.parse(folderUriStr),
-                            sourceFile = targetFile,
-                            desiredFileName = targetFile.name,
-                            mimeType = selectedFormat.mimeType,
-                        )
-                        if (copyRes != null) {
-                            savedFolderName = prefsSnapshot.outputFolderName
-                            savedDocUri = copyRes.documentUri.toString()
-                        } else {
-                            folderSaveFailed = true
-                        }
-                    }
-
-                    val entity = ConvertedRecordEntity(
-                        fileName = targetFile.name,
-                        formatName = selectedFormat.shortLabel,
-                        extension = selectedFormat.extension,
-                        mimeType = selectedFormat.mimeType,
-                        filePath = targetFile.absolutePath,
-                        fileSizeBytes = targetFile.length(),
-                        durationMs = mixResult.durationMs,
-                        sampleRate = safeRate,
-                        channels = safeChannels,
-                        bitrateKbps = if (selectedFormat.isLossless) 0 else settings.bitrateKbps,
-                        mergeMode = mergeModeLabel,
-                        trackCount = activeTracks.size,
-                        sourceSummary = sourceSummaryPre,
-                        createdAtMillis = System.currentTimeMillis(),
-                        savedFolderName = savedFolderName,
-                        savedDocumentUri = savedDocUri,
-                        status = ConversionStatus.COMPLETED.name,
-                    )
-                    repository.insert(entity)
-                }
-
-                _activeJobs.update { list -> list.filterNot { it.id == jobId } }
-                _uiState.update {
-                    it.copy(
-                        conversionProgress = null,
-                        conversionResult = resultRecord,
-                        snackbarMessage = if (folderSaveFailed) {
-                            lctx.getString(R.string.toast_folder_save_failed)
-                        } else {
-                            it.snackbarMessage
-                        },
-                    )
-                }
-            } catch (_: CancellationException) {
-                outputFile?.delete()
-                _activeJobs.update { list -> list.filterNot { it.id == jobId } }
-                _uiState.update {
-                    it.copy(
-                        conversionProgress = null,
-                        snackbarMessage = lctx.getString(R.string.toast_conversion_cancelled),
-                    )
-                }
-            } catch (e: Exception) {
-                outputFile?.delete()
-                val errMsg = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unknown error"
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        repository.insert(
-                            ConvertedRecordEntity(
-                                fileName = outputFile?.name ?: "$safeBaseNamePre.${selectedFormat.extension}",
-                                formatName = selectedFormat.shortLabel,
-                                extension = selectedFormat.extension,
-                                mimeType = selectedFormat.mimeType,
-                                filePath = "",
-                                fileSizeBytes = 0L,
-                                durationMs = 0L,
-                                sampleRate = safeRatePre,
-                                channels = safeChannelsPre,
-                                bitrateKbps = if (selectedFormat.isLossless) 0 else settings.bitrateKbps,
-                                mergeMode = mergeModeLabel,
-                                trackCount = activeTracks.size,
-                                sourceSummary = sourceSummaryPre,
-                                createdAtMillis = System.currentTimeMillis(),
-                                status = ConversionStatus.FAILED.name,
-                                errorMessage = errMsg,
-                            ),
-                        )
-                    }
-                }
-                _activeJobs.update { list -> list.filterNot { it.id == jobId } }
-                _uiState.update {
-                    it.copy(
-                        conversionProgress = null,
-                        snackbarMessage = lctx.getString(R.string.error_conversion_failed, errMsg),
-                    )
-                }
-            } finally {
-                tempFiles.forEach { runCatching { it.delete() } }
-            }
-        }
+    fun cancelJob(jobId: String) {
+        conversionManager.cancelJob(jobId)
     }
 
     fun cancelConversion() {
-        conversionJob?.cancel()
-        conversionJob = null
-        _activeJobs.value = emptyList()
+        conversionManager.cancelAll()
     }
 
     fun dismissConversionResult() {
@@ -831,19 +575,8 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun uniqueOutputFile(baseName: String, extension: String): File {
-        var candidate = File(convertedDir, "$baseName.$extension")
-        var counter = 2
-        while (candidate.exists()) {
-            candidate = File(convertedDir, "${baseName}_$counter.$extension")
-            counter++
-        }
-        return candidate
-    }
-
     override fun onCleared() {
         previewPlayer.stop()
-        conversionJob?.cancel()
         super.onCleared()
     }
 }

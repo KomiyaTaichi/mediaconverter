@@ -1,6 +1,10 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -17,7 +21,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -50,12 +53,15 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -71,23 +77,28 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.ConvertedRecordEntity
 import com.example.model.AudioTrackItem
+import com.example.model.ConversionStatus
+import com.example.service.ConversionEvent
+import com.example.service.ConversionService
 import com.example.ui.OpusMixViewModel
-import com.example.ui.components.ConversionCompleteDialog
-import com.example.ui.components.ConversionProgressDialog
 import com.example.ui.components.DeleteRecordDialog
 import com.example.ui.components.LanguagePickerDialog
 import com.example.ui.components.RenameTrackDialog
 import com.example.ui.screens.ExportScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.MixerScreen
+import com.example.ui.screens.PROJECT_GITHUB_URL
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.OpusMixTheme
+import com.example.ui.theme.resolveIsDarkTheme
 import com.example.util.LocaleHelper
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 
 private enum class StudioTab(
@@ -103,16 +114,58 @@ private enum class StudioTab(
 }
 
 class MainActivity : ComponentActivity() {
+    private val pendingTasksSubTab = MutableStateFlow<ConversionStatus?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleNotificationIntent(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
             navigationBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
         )
         setContent {
-            OpusMixTheme {
-                OpusMixApp()
+            val viewModel: OpusMixViewModel = viewModel()
+            val userPreferences by viewModel.userPreferences.collectAsStateWithLifecycle()
+            val isDark = resolveIsDarkTheme(userPreferences.themeMode)
+
+            SideEffect {
+                val transparent = Color.Transparent.toArgb()
+                val style = if (isDark) {
+                    SystemBarStyle.dark(transparent)
+                } else {
+                    SystemBarStyle.light(transparent, transparent)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
+
+            OpusMixTheme(
+                themeMode = userPreferences.themeMode,
+                usePureBlackDark = userPreferences.usePureBlackDark,
+                useDynamicColor = userPreferences.useDynamicColor,
+            ) {
+                val pendingTab by pendingTasksSubTab.collectAsStateWithLifecycle()
+                OpusMixApp(
+                    viewModel = viewModel,
+                    notificationTasksTab = pendingTab,
+                    onNotificationTasksTabConsumed = { pendingTasksSubTab.value = null },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNotificationIntent(intent)
+    }
+
+    private fun handleNotificationIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(ConversionService.EXTRA_OPEN_TASKS_TAB, false) == true) {
+            val sub = intent.getStringExtra(ConversionService.EXTRA_TASKS_SUB_TAB)
+            pendingTasksSubTab.value = runCatching {
+                ConversionStatus.valueOf(sub ?: ConversionStatus.IN_PROGRESS.name)
+            }.getOrDefault(ConversionStatus.IN_PROGRESS)
+            intent.removeExtra(ConversionService.EXTRA_OPEN_TASKS_TAB)
         }
     }
 }
@@ -120,6 +173,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun OpusMixApp(
     viewModel: OpusMixViewModel = viewModel(),
+    notificationTasksTab: ConversionStatus? = null,
+    onNotificationTasksTabConsumed: () -> Unit = {},
 ) {
     val baseContext = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -133,18 +188,92 @@ fun OpusMixApp(
     }
 
     var currentTab by rememberSaveable { mutableStateOf(StudioTab.MIXER) }
+    var requestedTasksTab by remember { mutableStateOf<ConversionStatus?>(null) }
     var renameTarget by remember { mutableStateOf<AudioTrackItem?>(null) }
     var deleteTarget by remember { mutableStateOf<ConvertedRecordEntity?>(null) }
     var pendingSaveRecord by remember { mutableStateOf<ConvertedRecordEntity?>(null) }
     var showLanguagePicker by rememberSaveable { mutableStateOf(false) }
+    var hasPromptedNotifications by rememberSaveable { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        // Proceed regardless of whether notification permission was granted or denied
+    }
+
+    val startConversionWithNotifPrompt: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPromptedNotifications) {
+            val granted = ContextCompat.checkSelfPermission(
+                baseContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                hasPromptedNotifications = true
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        viewModel.startConversion()
+    }
+
+    LaunchedEffect(notificationTasksTab) {
+        if (notificationTasksTab != null) {
+            currentTab = StudioTab.TASKS
+            requestedTasksTab = notificationTasksTab
+            onNotificationTasksTabConsumed()
+        }
+    }
 
     LaunchedEffect(uiState.snackbarMessage) {
         val msg = uiState.snackbarMessage
         if (msg != null) {
             snackbarHostState.showSnackbar(msg)
             viewModel.consumeSnackbar()
+        }
+    }
+
+    LaunchedEffect(viewModel, localizedContext) {
+        viewModel.conversionEvents.collect { event ->
+            val actionLabel = localizedContext.getString(R.string.action_view_tasks)
+            when (event) {
+                is ConversionEvent.Queued -> {
+                    val result = snackbarHostState.showSnackbar(
+                        message = event.message,
+                        actionLabel = actionLabel,
+                        duration = SnackbarDuration.Short,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        currentTab = StudioTab.TASKS
+                        requestedTasksTab = ConversionStatus.IN_PROGRESS
+                    }
+                }
+                is ConversionEvent.Completed -> {
+                    val result = snackbarHostState.showSnackbar(
+                        message = event.message,
+                        actionLabel = actionLabel,
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        currentTab = StudioTab.TASKS
+                        requestedTasksTab = ConversionStatus.COMPLETED
+                    }
+                }
+                is ConversionEvent.Failed -> {
+                    val result = snackbarHostState.showSnackbar(
+                        message = event.message,
+                        actionLabel = actionLabel,
+                        duration = SnackbarDuration.Long,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        currentTab = StudioTab.TASKS
+                        requestedTasksTab = ConversionStatus.FAILED
+                    }
+                }
+                is ConversionEvent.Cancelled -> {
+                    snackbarHostState.showSnackbar(event.message)
+                }
+            }
         }
     }
 
@@ -211,6 +340,18 @@ fun OpusMixApp(
         }
     }
 
+    val openProjectLink: () -> Unit = {
+        val opened = runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_GITHUB_URL)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            baseContext.startActivity(intent)
+        }.isSuccess
+        if (!opened) {
+            viewModel.showSnackbar(localizedContext.getString(R.string.settings_project_open_failed))
+        }
+    }
+
     val importMimeTypes = remember {
         arrayOf(
             "audio/*",
@@ -254,6 +395,7 @@ fun OpusMixApp(
                                             tab = tab,
                                             selected = selected,
                                             trackCount = uiState.tracks.size,
+                                            activeJobCount = activeJobs.size,
                                             historyCount = activeJobs.size + history.size,
                                         )
                                     },
@@ -294,6 +436,7 @@ fun OpusMixApp(
                                             tab = tab,
                                             selected = selected,
                                             trackCount = uiState.tracks.size,
+                                            activeJobCount = activeJobs.size,
                                             historyCount = activeJobs.size + history.size,
                                         )
                                     },
@@ -351,7 +494,7 @@ fun OpusMixApp(
                                 onTogglePreview = viewModel::toggleTrackPreview,
                                 onStopPlayback = viewModel::stopPlayback,
                                 onOpenExportSettings = { currentTab = StudioTab.EXPORT },
-                                onStartConversion = viewModel::startConversion,
+                                onStartConversion = startConversionWithNotifPrompt,
                             )
 
                             StudioTab.EXPORT -> ExportScreen(
@@ -367,20 +510,22 @@ fun OpusMixApp(
                                 onFileNameChange = viewModel::updateOutputFileName,
                                 onImportContainer = { openContainerLauncher.launch(importMimeTypes) },
                                 onImportMultiple = { openMultipleLauncher.launch(importMimeTypes) },
-                                onStartConversion = viewModel::startConversion,
+                                onStartConversion = startConversionWithNotifPrompt,
                             )
 
                             StudioTab.TASKS -> HistoryScreen(
                                 activeJobs = activeJobs,
                                 records = history,
                                 playbackState = playbackState,
-                                onCancelActiveJob = viewModel::cancelConversion,
+                                onCancelActiveJob = viewModel::cancelJob,
                                 onTogglePlay = viewModel::toggleHistoryPlayback,
                                 onSeek = viewModel::seekPlayback,
                                 onStopPlayback = viewModel::stopPlayback,
                                 onSaveToDevice = launchSaveToDevice,
                                 onShare = shareRecord,
                                 onDeleteRequest = { deleteTarget = it },
+                                requestedTab = requestedTasksTab,
+                                onRequestedTabConsumed = { requestedTasksTab = null },
                             )
 
                             StudioTab.SETTINGS -> SettingsScreen(
@@ -388,35 +533,15 @@ fun OpusMixApp(
                                 onChooseOutputFolder = { openOutputFolderLauncher.launch(null) },
                                 onClearOutputFolder = viewModel::clearOutputFolder,
                                 onOpenLanguagePicker = { showLanguagePicker = true },
+                                onThemeModeChange = viewModel::setThemeMode,
+                                onPureBlackDarkChange = viewModel::setPureBlackDark,
+                                onDynamicColorChange = viewModel::setDynamicColor,
+                                onOpenProjectLink = openProjectLink,
                             )
                         }
                     }
                 }
             }
-        }
-
-        // Dialogs (inside CompositionLocalProvider so all strings switch instantly)
-        uiState.conversionProgress?.let { progress ->
-            ConversionProgressDialog(
-                progress = progress,
-                onCancel = viewModel::cancelConversion,
-            )
-        }
-
-        uiState.conversionResult?.let { result ->
-            val isResultPlaying = playbackState.activeId == "history_${result.id}" && playbackState.isPlaying
-            ConversionCompleteDialog(
-                record = result,
-                isPlaying = isResultPlaying,
-                onTogglePlay = { viewModel.toggleHistoryPlayback(result) },
-                onSaveToDevice = { launchSaveToDevice(result) },
-                onShare = { shareRecord(result) },
-                onOpenHistory = {
-                    viewModel.dismissConversionResult()
-                    currentTab = StudioTab.TASKS
-                },
-                onDismiss = viewModel::dismissConversionResult,
-            )
         }
 
         if (showLanguagePicker) {
@@ -459,6 +584,7 @@ private fun TabIconWithBadge(
     tab: StudioTab,
     selected: Boolean,
     trackCount: Int,
+    activeJobCount: Int,
     historyCount: Int,
 ) {
     val icon = if (selected) tab.selectedIcon else tab.unselectedIcon
@@ -471,8 +597,16 @@ private fun TabIconWithBadge(
         BadgedBox(
             badge = {
                 Badge(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    containerColor = if (tab == StudioTab.TASKS && activeJobCount > 0) {
+                        MaterialTheme.colorScheme.secondary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    contentColor = if (tab == StudioTab.TASKS && activeJobCount > 0) {
+                        MaterialTheme.colorScheme.onSecondary
+                    } else {
+                        MaterialTheme.colorScheme.onPrimary
+                    },
                 ) {
                     Text(if (count > 99) "99+" else count.toString())
                 }

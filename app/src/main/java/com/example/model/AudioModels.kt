@@ -19,7 +19,7 @@ enum class OutputFormat(
         mimeType = "audio/mpeg",
         codecMime = "audio/mpeg",
         isLossless = false,
-        defaultBitrateKbps = 192,
+        defaultBitrateKbps = 320,
         supportedBitrates = listOf(32, 64, 96, 128, 160, 192, 256, 320),
     ),
     M4A(
@@ -29,7 +29,7 @@ enum class OutputFormat(
         mimeType = "audio/mp4",
         codecMime = "audio/mp4a-latm",
         isLossless = false,
-        defaultBitrateKbps = 192,
+        defaultBitrateKbps = 512,
         supportedBitrates = listOf(64, 96, 128, 192, 256, 320, 384, 512),
     ),
     MP4(
@@ -39,7 +39,7 @@ enum class OutputFormat(
         mimeType = "audio/mp4",
         codecMime = "audio/mp4a-latm",
         isLossless = false,
-        defaultBitrateKbps = 192,
+        defaultBitrateKbps = 512,
         supportedBitrates = listOf(64, 96, 128, 192, 256, 320, 384, 512),
     ),
     AAC(
@@ -49,7 +49,7 @@ enum class OutputFormat(
         mimeType = "audio/aac",
         codecMime = "audio/mp4a-latm",
         isLossless = false,
-        defaultBitrateKbps = 160,
+        defaultBitrateKbps = 512,
         supportedBitrates = listOf(64, 96, 128, 160, 192, 256, 320, 384, 512),
     ),
     WAV(
@@ -92,7 +92,7 @@ enum class OutputFormat(
         mimeType = "audio/opus",
         codecMime = "audio/opus",
         isLossless = false,
-        defaultBitrateKbps = 128,
+        defaultBitrateKbps = 510,
         supportedBitrates = listOf(32, 64, 96, 128, 160, 256, 320, 510),
     ),
     OGG(
@@ -102,7 +102,7 @@ enum class OutputFormat(
         mimeType = "audio/ogg",
         codecMime = "audio/opus",
         isLossless = false,
-        defaultBitrateKbps = 128,
+        defaultBitrateKbps = 510,
         supportedBitrates = listOf(32, 64, 96, 128, 160, 256, 320, 510),
     ),
     WEBM(
@@ -112,7 +112,7 @@ enum class OutputFormat(
         mimeType = "audio/webm",
         codecMime = "audio/opus",
         isLossless = false,
-        defaultBitrateKbps = 128,
+        defaultBitrateKbps = 510,
         supportedBitrates = listOf(32, 64, 96, 128, 160, 256, 320, 510),
     ),
     THREE_GP(
@@ -122,7 +122,7 @@ enum class OutputFormat(
         mimeType = "audio/3gpp",
         codecMime = "audio/mp4a-latm",
         isLossless = false,
-        defaultBitrateKbps = 96,
+        defaultBitrateKbps = 192,
         supportedBitrates = listOf(64, 96, 128, 160, 192),
     ),
     AMR_WB(
@@ -217,8 +217,8 @@ data class ExportSettings(
     val sampleRateMode: SampleRateMode = SampleRateMode.FOLLOW_SOURCE,
     val sampleRate: Int = 48000,
     val channelMode: ChannelMode = ChannelMode.FOLLOW_SOURCE,
-    val bitrateKbps: Int = 192,
-    val pcmBitDepth: Int = 16,
+    val bitrateKbps: Int = 512,
+    val pcmBitDepth: Int = 24,
     val mergeMode: MergeMode = MergeMode.OVERLAY,
     val enableSoftLimiter: Boolean = true,
     val enableNormalize: Boolean = true,
