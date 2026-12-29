@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -10,15 +12,19 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +36,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,8 +60,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -77,9 +82,15 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,6 +107,8 @@ import com.example.ui.components.TasksConfirmDeleteDialog
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -134,15 +147,22 @@ fun HistoryScreen(
     val coroutineScope = rememberCoroutineScope()
     val selectedTab by remember { derivedStateOf { tabs[pagerState.currentPage] } }
 
+    val tabSpring = remember {
+        spring<Float>(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        )
+    }
+
     val selectTab: (ConversionStatus) -> Unit = { tab ->
         coroutineScope.launch {
-            pagerState.animateScrollToPage(tab.ordinal)
+            pagerState.animateScrollToPage(tab.ordinal, animationSpec = tabSpring)
         }
     }
 
     LaunchedEffect(requestedTab) {
         if (requestedTab != null) {
-            pagerState.animateScrollToPage(requestedTab.ordinal)
+            pagerState.animateScrollToPage(requestedTab.ordinal, animationSpec = tabSpring)
             onRequestedTabConsumed()
         }
     }
@@ -269,57 +289,16 @@ fun HistoryScreen(
                 }
             }
 
-            // Status filter tabs: 進行中 / 轉換完成 / 轉換失敗
-            FlowRow(
+            // Status filter tabs with continuous sliding indicator synced to HorizontalPager
+            SlidingTasksTabBar(
+                tabs = tabs,
+                counts = listOf(activeJobs.size, completedRecords.size, failedRecords.size),
+                pagerState = pagerState,
+                onSelectTab = selectTab,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                FilterChip(
-                    selected = selectedTab == ConversionStatus.IN_PROGRESS,
-                    onClick = { selectTab(ConversionStatus.IN_PROGRESS) },
-                    label = {
-                        Text("${stringResource(R.string.history_tab_in_progress)} (${activeJobs.size})")
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("history_tab_in_progress"),
-                )
-                FilterChip(
-                    selected = selectedTab == ConversionStatus.COMPLETED,
-                    onClick = { selectTab(ConversionStatus.COMPLETED) },
-                    label = {
-                        Text("${stringResource(R.string.history_tab_completed)} (${completedRecords.size})")
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("history_tab_completed"),
-                )
-                FilterChip(
-                    selected = selectedTab == ConversionStatus.FAILED,
-                    onClick = { selectTab(ConversionStatus.FAILED) },
-                    label = {
-                        Text("${stringResource(R.string.history_tab_failed)} (${failedRecords.size})")
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
-                    ),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("history_tab_failed"),
-                )
-            }
+            )
 
             // Selection action bar shown while multi-selecting
             if (isSelectionMode && currentTabCount > 0) {
@@ -1224,3 +1203,142 @@ private fun HistoryEmptyState(
         )
     }
 }
+
+@Composable
+private fun SlidingTasksTabBar(
+    tabs: List<ConversionStatus>,
+    counts: List<Int>,
+    pagerState: PagerState,
+    onSelectTab: (ConversionStatus) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val bgPalette = listOf(
+        MaterialTheme.colorScheme.primaryContainer,
+        MaterialTheme.colorScheme.secondaryContainer,
+        MaterialTheme.colorScheme.errorContainer,
+    )
+    val borderPalette = listOf(
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+        MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
+        MaterialTheme.colorScheme.error.copy(alpha = 0.5f),
+    )
+    val activeContentPalette = listOf(
+        MaterialTheme.colorScheme.onPrimaryContainer,
+        MaterialTheme.colorScheme.onSecondaryContainer,
+        MaterialTheme.colorScheme.onErrorContainer,
+    )
+    val badgeAccentPalette = listOf(
+        MaterialTheme.colorScheme.primary,
+        MaterialTheme.colorScheme.secondary,
+        MaterialTheme.colorScheme.error,
+    )
+    val unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val unselectedBadgeBg = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+
+    val maxPageIndex = (tabs.size - 1).coerceAtLeast(0)
+    val pagePosition = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+        .coerceIn(0f, maxPageIndex.toFloat())
+    val segIndex = if (tabs.size >= 2) floor(pagePosition).toInt().coerceIn(0, tabs.size - 2) else 0
+    val segFraction = (pagePosition - segIndex).coerceIn(0f, 1f)
+    val indicatorBg = lerp(bgPalette[segIndex], bgPalette[(segIndex + 1).coerceAtMost(bgPalette.lastIndex)], segFraction)
+    val indicatorBorder = lerp(borderPalette[segIndex], borderPalette[(segIndex + 1).coerceAtMost(borderPalette.lastIndex)], segFraction)
+
+    Surface(
+        modifier = modifier.testTag("history_sliding_tab_bar"),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp)
+                .height(48.dp),
+        ) {
+            val tabWidthDp = maxWidth / tabs.size
+            val tabWidthPx = with(density) { tabWidthDp.toPx() }
+
+            // Continuously gliding indicator pill synced 1:1 with HorizontalPager drag offset
+            Box(
+                modifier = Modifier
+                    .width(tabWidthDp)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        translationX = pagePosition * tabWidthPx
+                    }
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(indicatorBg)
+                    .border(
+                        width = 1.dp,
+                        color = indicatorBorder,
+                        shape = RoundedCornerShape(12.dp),
+                    ),
+            )
+
+            // Tab labels and count badges with smooth focus interpolation
+            Row(modifier = Modifier.fillMaxSize()) {
+                tabs.forEachIndexed { index, status ->
+                    val (labelRes, tag) = when (status) {
+                        ConversionStatus.IN_PROGRESS -> R.string.history_tab_in_progress to "history_tab_in_progress"
+                        ConversionStatus.COMPLETED -> R.string.history_tab_completed to "history_tab_completed"
+                        ConversionStatus.FAILED -> R.string.history_tab_failed to "history_tab_failed"
+                    }
+                    val activeAmount = (1f - abs(pagePosition - index)).coerceIn(0f, 1f)
+                    val labelColor = lerp(unselectedContentColor, activeContentPalette[index], activeAmount)
+                    val badgeBg = lerp(unselectedBadgeBg, badgeAccentPalette[index].copy(alpha = 0.2f), activeAmount)
+                    val badgeTextColor = lerp(unselectedContentColor, badgeAccentPalette[index], activeAmount)
+                    val isCurrent = pagerState.currentPage == index
+                    val count = counts.getOrElse(index) { 0 }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(
+                                role = Role.Tab,
+                                onClick = { onSelectTab(status) },
+                            )
+                            .semantics { selected = isCurrent }
+                            .testTag(tag),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                        ) {
+                            Text(
+                                text = stringResource(labelRes),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (activeAmount > 0.5f) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = labelColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(badgeBg)
+                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (count > 99) "99+" else count.toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = badgeTextColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
