@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +62,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -85,7 +91,6 @@ import com.example.model.ConversionStage
 import com.example.model.ConversionStatus
 import com.example.model.PlaybackState
 import com.example.ui.ActiveConversionJob
-import com.example.ui.components.ActivePlaybackBar
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.TasksConfirmDeleteDialog
 import java.text.SimpleDateFormat
@@ -415,24 +420,6 @@ fun HistoryScreen(
                 }
             }
 
-            if (selectedTab == ConversionStatus.COMPLETED &&
-                !isSelectionMode &&
-                playbackState.activeId != null &&
-                playbackState.isHistoryFile
-            ) {
-                ActivePlaybackBar(
-                    playback = playbackState,
-                    onTogglePlayPause = {
-                        val id = playbackState.activeId.removePrefix("history_").toLongOrNull()
-                        val rec = completedRecords.find { it.id == id }
-                        if (rec != null) onTogglePlay(rec)
-                    },
-                    onSeek = onSeek,
-                    onStop = onStopPlayback,
-                    modifier = Modifier.padding(bottom = 12.dp),
-                )
-            }
-
             AnimatedContent(
                 targetState = selectedTab,
                 modifier = Modifier.weight(1f),
@@ -505,11 +492,11 @@ fun HistoryScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 items(items = completedRecords, key = { it.id }) { record ->
-                                    val isPlaying = playbackState.activeId == "history_${record.id}" &&
-                                        playbackState.isPlaying
+                                    val isActivePreview = playbackState.isHistoryFile &&
+                                        playbackState.activeId == "history_${record.id}"
                                     CompletedRecordCard(
                                         record = record,
-                                        isPlaying = isPlaying,
+                                        activePlayback = if (isActivePreview) playbackState else null,
                                         dateFormat = dateFormat,
                                         isSelectionMode = isSelectionMode,
                                         isSelected = record.id in selectedRecordIds,
@@ -525,6 +512,8 @@ fun HistoryScreen(
                                             selectedRecordIds = selectedRecordIds + record.id
                                         },
                                         onTogglePlay = { onTogglePlay(record) },
+                                        onSeek = onSeek,
+                                        onStopPlayback = onStopPlayback,
                                         onSaveToDevice = { onSaveToDevice(record) },
                                         onShare = { onShare(record) },
                                         onDeleteRequest = { onDeleteRequest(record) },
@@ -825,18 +814,22 @@ private fun ActiveJobCard(
 @Composable
 private fun CompletedRecordCard(
     record: ConvertedRecordEntity,
-    isPlaying: Boolean,
+    activePlayback: PlaybackState?,
     dateFormat: SimpleDateFormat,
     isSelectionMode: Boolean,
     isSelected: Boolean,
     onToggleSelect: () -> Unit,
     onEnterSelection: () -> Unit,
     onTogglePlay: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onStopPlayback: () -> Unit,
     onSaveToDevice: () -> Unit,
     onShare: () -> Unit,
     onDeleteRequest: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val isActivePreview = activePlayback != null
+    val isPlaying = activePlayback?.isPlaying == true
     val accent = when (record.formatName) {
         "WAV", "FLAC", "AIFF" -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.primary
@@ -857,10 +850,10 @@ private fun CompletedRecordCard(
             MaterialTheme.colorScheme.surface
         },
         border = BorderStroke(
-            width = if (isSelected || isPlaying) 1.5.dp else 1.dp,
+            width = if (isSelected || isActivePreview) 1.5.dp else 1.dp,
             color = when {
                 isSelected -> MaterialTheme.colorScheme.primary
-                isPlaying -> accent
+                isActivePreview -> accent
                 else -> MaterialTheme.colorScheme.outline
             },
         ),
@@ -916,7 +909,7 @@ private fun CompletedRecordCard(
                     append(" · ")
                     append(FormatSupport.formatSampleRate(record.sampleRate))
                     append(" · ")
-                    append(if (record.channels == 1) "1ch" else "2ch")
+                    append("${record.channels}ch")
                     if (record.bitrateKbps > 0) {
                         append(" · ${record.bitrateKbps}k")
                     }
@@ -942,6 +935,71 @@ private fun CompletedRecordCard(
             }
 
             if (!isSelectionMode) {
+                var lastPlayback by remember { mutableStateOf<PlaybackState?>(null) }
+                if (activePlayback != null) {
+                    lastPlayback = activePlayback
+                }
+                AnimatedVisibility(
+                    visible = activePlayback != null,
+                    enter = expandVertically(animationSpec = tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                    exit = shrinkVertically(animationSpec = tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+                ) {
+                    val shown = activePlayback ?: lastPlayback
+                    if (shown != null) {
+                        val safeDuration = shown.durationMs.coerceAtLeast(1L)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("history_inline_player_${record.id}"),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "${FormatSupport.formatDuration(shown.positionMs)} / ${FormatSupport.formatDuration(shown.durationMs)}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    IconButton(
+                                        onClick = onStopPlayback,
+                                        modifier = Modifier.testTag("history_stop_${record.id}"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Stop,
+                                            contentDescription = stringResource(R.string.action_stop),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                if (shown.durationMs > 0L) {
+                                    Slider(
+                                        value = shown.positionMs.toFloat().coerceIn(0f, safeDuration.toFloat()),
+                                        onValueChange = { onSeek(it.toLong()) },
+                                        valueRange = 0f..safeDuration.toFloat(),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = accent,
+                                            activeTrackColor = accent,
+                                            inactiveTrackColor = MaterialTheme.colorScheme.outline,
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(end = 8.dp)
+                                            .testTag("history_seek_${record.id}"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
@@ -958,7 +1016,7 @@ private fun CompletedRecordCard(
                             } else {
                                 stringResource(R.string.action_play)
                             },
-                            tint = if (isPlaying) accent else MaterialTheme.colorScheme.onSurface,
+                            tint = if (isActivePreview) accent else MaterialTheme.colorScheme.onSurface,
                         )
                     }
                     IconButton(
