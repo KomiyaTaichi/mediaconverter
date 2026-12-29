@@ -1,0 +1,99 @@
+<resources>
+    <string name="app_name">媒體轉換</string>
+    <string name="app_subtitle">多軌道音訊合併與格式轉換</string>
+
+    <!-- Navigation -->
+    <string name="nav_mixer">混音軌道</string>
+    <string name="nav_export">輸出格式</string>
+    <string name="nav_history">轉換紀錄</string>
+
+    <!-- Actions -->
+    <string name="action_import_container">匯入多軌容器檔</string>
+    <string name="action_import_multiple">新增多個音訊檔</string>
+    <string name="action_add_tracks">新增音軌</string>
+    <string name="action_convert_merge">開始合併轉換</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_close">關閉</string>
+    <string name="action_confirm">確定</string>
+    <string name="action_save_to_device">儲存至裝置</string>
+    <string name="action_share">分享</string>
+    <string name="action_delete">刪除</string>
+    <string name="action_select_all">全選</string>
+    <string name="action_clear_selection">全不選</string>
+    <string name="action_clear_tracks">清空音軌</string>
+    <string name="action_rename">重新命名</string>
+    <string name="action_move_up">上移軌道</string>
+    <string name="action_move_down">下移軌道</string>
+    <string name="action_play">播放</string>
+    <string name="action_pause">暫停</string>
+    <string name="action_stop">停止</string>
+    <string name="action_mute">靜音</string>
+    <string name="action_solo">獨奏</string>
+    <string name="action_open_history">前往轉換紀錄</string>
+    <string name="action_reset_track">重設參數</string>
+
+    <!-- Empty states -->
+    <string name="empty_mixer_title">匯入多軌道音訊開始混音</string>
+    <string name="empty_mixer_desc">支援單一多軌容器（.opus / .ogg / .webm / .mkv / .mka / .m4a / .mp4），也可一次多選多個獨立 Opus 或音訊檔進行軌道合併與轉檔。</string>
+    <string name="empty_mixer_formats_hint">支援輸出：M4A · WAV · FLAC · OPUS · OGG</string>
+    <string name="empty_history_title">尚無轉換紀錄</string>
+    <string name="empty_history_desc">完成合併轉換的音訊檔會自動保存於此，隨時可試聽、分享或匯出至裝置資料夾。</string>
+
+    <!-- Merge modes -->
+    <string name="merge_mode_label">合併方式</string>
+    <string name="merge_mode_overlay">混音疊加</string>
+    <string name="merge_mode_overlay_desc">同時疊加已勾選軌道並混成單一音檔</string>
+    <string name="merge_mode_concat">依序串接</string>
+    <string name="merge_mode_concat_desc">依照軌道順序頭尾相接為連續音檔</string>
+
+    <!-- Track settings -->
+    <string name="track_gain">音量增益</string>
+    <string name="track_pan">聲道平衡</string>
+    <string name="track_offset">起始延遲</string>
+    <string name="track_rename_title">重新命名音軌</string>
+    <string name="track_rename_label">音軌名稱</string>
+    <string name="track_pan_left">左 %1$d%%</string>
+    <string name="track_pan_right">右 %1$d%%</string>
+    <string name="track_pan_center">置中</string>
+    <string name="track_selected_summary">已選 %1$d / %2$d 軌</string>
+
+    <!-- Export settings -->
+    <string name="export_format_title">輸出音訊格式</string>
+    <string name="export_sample_rate_title">取樣率</string>
+    <string name="export_channels_title">聲道配置</string>
+    <string name="export_bitrate_title">目標位元率</string>
+    <string name="export_channel_stereo">立體聲 (2ch)</string>
+    <string name="export_channel_mono">單聲道 (1ch)</string>
+    <string name="export_limiter_title">防爆音限制器與柔化</string>
+    <string name="export_limiter_desc">在多軌疊加時自動抑制峰值破音，避免輸出音量過載失真</string>
+    <string name="export_normalize_title">自動音量標準化</string>
+    <string name="export_normalize_desc">將合併後的峰值拉齊至 -0.5 dBFS，維持一致響度</string>
+    <string name="export_filename_title">輸出檔名</string>
+    <string name="export_filename_label">檔名（不含副檔名）</string>
+    <string name="export_estimated_size">預估檔案大小</string>
+    <string name="export_device_unsupported">此裝置系統不支援</string>
+    <string name="export_lossless_badge">無損</string>
+    <string name="export_lossy_badge">壓縮</string>
+    <string name="export_output_preview">輸出預覽</string>
+
+    <!-- Progress & dialogs -->
+    <string name="converting_title">正在合併與轉換音訊…</string>
+    <string name="converting_stage_decode">正在解碼並取樣音軌</string>
+    <string name="converting_stage_mix">正在混音與音壓處理</string>
+    <string name="converting_stage_encode">正在編碼輸出檔案</string>
+    <string name="converting_complete_title">轉換完成</string>
+    <string name="converting_complete_desc">已成功合併 %1$d 條音軌並輸出為 %2$s</string>
+    <string name="importing_tracks">正在解析多軌道資訊…</string>
+    <string name="error_no_tracks_selected">請至少勾選一條要合併的音軌</string>
+    <string name="error_no_audio_track">找不到可用的音訊軌道，請確認檔案格式是否支援</string>
+    <string name="toast_saved_success">已儲存至裝置指定位置</string>
+    <string name="toast_save_failed">儲存失敗，請重試</string>
+    <string name="toast_deleted">已刪除轉換紀錄</string>
+    <string name="toast_imported_tracks">已匯入 %1$d 條音軌</string>
+    <string name="delete_confirm_title">刪除此轉換檔？</string>
+    <string name="delete_confirm_desc">將同時移除紀錄與應用程式內暫存的「%1$s」。</string>
+    <string name="cd_studio_hero">多軌道音波匯聚成單一輸出訊號的視覺插圖</string>
+    <string name="cd_track_checkbox">勾選或取消勾選此音軌</string>
+    <string name="cd_expand_track">展開或收合軌道微調控制</string>
+    <string name="cd_remove_track">移除此音軌</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "媒體轉換",
+  "description": "多軌道 Opus 音訊轉換與合併工具，可勾選指定音軌疊加或串接並匯出為 M4A、WAV、FLAC、OPUS、OGG 格式。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

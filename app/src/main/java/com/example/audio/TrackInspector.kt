@@ -1,0 +1,246 @@
+package com.example.audio
+
+import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.example.model.AudioTrackItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+class TrackInspector(private val context: Context) {
+
+    private val workDir: File
+        get() = File(context.cacheDir, "audio_work").apply { mkdirs() }
+
+    suspend fun importUri(uri: Uri, startAccentIndex: Int): List<AudioTrackItem> =
+        withContext(Dispatchers.IO) {
+            val fileName = queryDisplayName(uri) ?: "audio_${System.currentTimeMillis()}"
+            val ext = fileName.substringAfterLast('.', "bin").lowercase()
+            val localCopy = File(workDir, "src_${UUID.randomUUID()}.$ext")
+
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(localCopy).use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+            } ?: return@withContext emptyList()
+
+            if (localCopy.length() == 0L) {
+                localCopy.delete()
+                return@withContext emptyList()
+            }
+
+            // 1. Check for multiplexed Ogg/Opus OR multistream/multi-stem Opus (e.g. 6-stem 12ch mapping family 255)
+            if (OggOpusDemuxer.isOggFile(localCopy)) {
+                val streams = OggOpusDemuxer.inspectStreams(localCopy)
+                if (streams.size >= 2) {
+                    val items = mutableListOf<AudioTrackItem>()
+                    streams.forEachIndexed { idx, stream ->
+                        val demuxed = File(workDir, "ogg_${UUID.randomUUID()}.opus")
+                        if (OggOpusDemuxer.demuxStream(localCopy, stream.serialNumber, demuxed)) {
+                            val trackName = buildString {
+                                append(stream.title ?: fileName.substringBeforeLast('.'))
+                                if (stream.title == null) {
+                                    append(" · 軌道 ${idx + 1}")
+                                }
+                                if (!stream.language.isNullOrBlank()) {
+                                    append(" (${stream.language})")
+                                }
+                            }
+                            val bitrateKbps = if (stream.durationMs > 0L) {
+                                ((stream.byteCount * 8L) / stream.durationMs).toInt()
+                            } else {
+                                0
+                            }
+                            items.add(
+                                AudioTrackItem(
+                                    id = UUID.randomUUID().toString(),
+                                    sourcePath = demuxed.absolutePath,
+                                    sourceFileName = fileName,
+                                    containerTrackIndex = 0,
+                                    isDemuxedOgg = true,
+                                    displayName = trackName,
+                                    codecLabel = "OPUS",
+                                    mimeType = "audio/opus",
+                                    sampleRate = 48000,
+                                    channelCount = stream.channelCount,
+                                    durationMs = stream.durationMs,
+                                    bitrateKbps = bitrateKbps,
+                                    language = stream.language,
+                                    accentIndex = startAccentIndex + idx,
+                                    isLoadingWaveform = true,
+                                ),
+                            )
+                        }
+                    }
+                    if (items.isNotEmpty()) {
+                        localCopy.delete()
+                        return@withContext items
+                    }
+                } else if (streams.size == 1 && streams[0].streamCount >= 2) {
+                    val stems = OggOpusDemuxer.splitMultistreamOpus(localCopy, workDir)
+                    if (stems.isNotEmpty()) {
+                        localCopy.delete()
+                        return@withContext stems.mapIndexed { idx, stem ->
+                            val bitrateKbps = if (stem.durationMs > 0L) {
+                                ((stem.byteCount * 8L) / stem.durationMs).toInt()
+                            } else {
+                                0
+                            }
+                            AudioTrackItem(
+                                id = UUID.randomUUID().toString(),
+                                sourcePath = stem.file.absolutePath,
+                                sourceFileName = fileName,
+                                containerTrackIndex = 0,
+                                isDemuxedOgg = true,
+                                displayName = stem.displayName,
+                                codecLabel = "OPUS",
+                                mimeType = "audio/opus",
+                                sampleRate = 48000,
+                                channelCount = stem.channelCount,
+                                durationMs = stem.durationMs,
+                                bitrateKbps = bitrateKbps,
+                                language = stem.language,
+                                accentIndex = startAccentIndex + idx,
+                                isLoadingWaveform = true,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Standard container / single-track inspection via MediaExtractor
+            // Works for WebM, MKV, MKA, MP4, M4A, Opus, Ogg, FLAC, WAV, MP3, AAC, etc.
+            val extractor = MediaExtractor()
+            val tracks = mutableListOf<AudioTrackItem>()
+            try {
+                extractor.setDataSource(localCopy.absolutePath)
+                var audioIdx = 0
+                for (i in 0 until extractor.trackCount) {
+                    val format = extractor.getTrackFormat(i)
+                    val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (!mime.startsWith("audio/")) continue
+
+                    val sampleRate = format.getIntOrDefault(MediaFormat.KEY_SAMPLE_RATE, 48000)
+                    val channels = format.getIntOrDefault(MediaFormat.KEY_CHANNEL_COUNT, 2)
+                        .coerceIn(1, 16)
+                    val durationUs = format.getLongOrDefault(MediaFormat.KEY_DURATION, 0L)
+                    val bitrateBps = format.getIntOrDefault(MediaFormat.KEY_BIT_RATE, 0)
+                    val language = format.getStringOrNull(MediaFormat.KEY_LANGUAGE)
+                        ?.takeIf { it.isNotBlank() && it != "und" }
+                    val trackTitle = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                        format.getStringOrNull("title")
+                    } else {
+                        null
+                    }
+                    val baseName = fileName.substringBeforeLast('.')
+                    val label = when {
+                        !trackTitle.isNullOrBlank() -> trackTitle
+                        audioIdx == 0 && countAudioTracks(extractor) == 1 -> baseName
+                        else -> "$baseName · 軌道 ${audioIdx + 1}"
+                    }
+                    val finalLabel = if (!language.isNullOrBlank() && !label.contains(language, ignoreCase = true)) {
+                        "$label ($language)"
+                    } else {
+                        label
+                    }
+                    val durationMs = durationUs / 1000L
+                    val bitrateKbps = if (bitrateBps > 0) {
+                        bitrateBps / 1000
+                    } else if (durationMs > 0L && countAudioTracks(extractor) == 1) {
+                        ((localCopy.length() * 8L) / durationMs).toInt()
+                    } else {
+                        0
+                    }
+
+                    tracks.add(
+                        AudioTrackItem(
+                            id = UUID.randomUUID().toString(),
+                            sourcePath = localCopy.absolutePath,
+                            sourceFileName = fileName,
+                            containerTrackIndex = i,
+                            isDemuxedOgg = false,
+                            displayName = finalLabel,
+                            codecLabel = FormatSupport.codecLabelFromMime(mime),
+                            mimeType = mime,
+                            sampleRate = sampleRate,
+                            channelCount = channels,
+                            durationMs = durationMs,
+                            bitrateKbps = bitrateKbps,
+                            language = language,
+                            accentIndex = startAccentIndex + audioIdx,
+                            isLoadingWaveform = true,
+                        ),
+                    )
+                    audioIdx++
+                }
+            } catch (_: Exception) {
+                localCopy.delete()
+                return@withContext emptyList()
+            } finally {
+                extractor.release()
+            }
+
+            if (tracks.isEmpty()) {
+                localCopy.delete()
+            }
+            tracks
+        }
+
+    private fun countAudioTracks(extractor: MediaExtractor): Int {
+        var count = 0
+        for (i in 0 until extractor.trackCount) {
+            val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME) ?: continue
+            if (mime.startsWith("audio/")) count++
+        }
+        return count
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else {
+                        null
+                    }
+                }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun cleanupUnusedFile(path: String, remainingTracks: List<AudioTrackItem>) {
+        if (remainingTracks.any { it.sourcePath == path }) return
+        runCatching {
+            val file = File(path)
+            if (file.exists() && file.absolutePath.startsWith(workDir.absolutePath)) {
+                file.delete()
+            }
+        }
+    }
+
+    fun clearAllWorkFiles() {
+        runCatching {
+            workDir.listFiles()?.forEach { it.delete() }
+        }
+    }
+
+    private fun MediaFormat.getIntOrDefault(key: String, default: Int): Int {
+        return if (containsKey(key)) getInteger(key) else default
+    }
+
+    private fun MediaFormat.getLongOrDefault(key: String, default: Long): Long {
+        return if (containsKey(key)) getLong(key) else default
+    }
+
+    private fun MediaFormat.getStringOrNull(key: String): String? {
+        return if (containsKey(key)) getString(key) else null
+    }
+}
