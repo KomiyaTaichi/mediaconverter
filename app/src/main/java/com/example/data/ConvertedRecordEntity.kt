@@ -20,4 +20,8 @@ data class ConvertedRecordEntity(
     val trackCount: Int,
     val sourceSummary: String,
     val createdAtMillis: Long = System.currentTimeMillis(),
+    val savedFolderName: String? = null,
+    val savedDocumentUri: String? = null,
+    val status: String = "COMPLETED",
+    val errorMessage: String? = null,
 )

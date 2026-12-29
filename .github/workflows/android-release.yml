@@ -1,0 +1,274 @@
+name: Build & Publish Preview Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-preview-release
+  cancel-in-progress: true
+
+env:
+  MAX_RETAINED_BUILDS: 5
+  RELEASE_TAG: Preview
+
+jobs:
+  release:
+    name: Build Shrunk Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compute build version metadata
+        id: meta
+        env:
+          TZ: Asia/Taipei
+        run: |
+          BUILD_DATE="$(date +%Y%m%d)"
+          BUILD_TIME="$(date +%H%M%S)"
+          BUILD_NUMBER="${{ github.run_number }}"
+          # Release 顯示版本號：構建次數.8位構建日期.6位構建時間（不影響 APK 實際 versionName）
+          RELEASE_VERSION="${BUILD_NUMBER}.${BUILD_DATE}.${BUILD_TIME}"
+          # 反向排序前綴，讓 GitHub Releases（預設依檔名遞增排序）永久由新構建排到舊構建
+          SORT_KEY="$(printf "%06d" $((999999 - BUILD_NUMBER)))"
+          echo "build_date=${BUILD_DATE}" >> "$GITHUB_OUTPUT"
+          echo "build_time=${BUILD_TIME}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "release_version=${RELEASE_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "sort_key=${SORT_KEY}" >> "$GITHUB_OUTPUT"
+          echo "Release version: ${RELEASE_VERSION} (sort prefix: ${SORT_KEY})"
+          echo "Build date (for APK versionName): ${BUILD_DATE}"
+
+      - name: Prepare release signing keystore
+        id: signing
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/my-upload-key.jks"
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+            echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> "$GITHUB_ENV"
+            echo "using_secret_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "Using release keystore from GitHub Secrets."
+          else
+            TEMP_PASS="preview-${{ github.run_id }}"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storepass "$TEMP_PASS" \
+              -keypass "$TEMP_PASS" \
+              -alias upload \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -dname "CN=MediaConverter Preview, O=Komiya, C=TW"
+            echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=${TEMP_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${TEMP_PASS}" >> "$GITHUB_ENV"
+            echo "using_secret_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::未設定 RELEASE_KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD，本次使用臨時簽章金鑰打包（無法覆蓋舊版安裝）。"
+          fi
+
+      - name: Build shrunk Release APKs by ABI (no debug)
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease \
+            -PenableAbiSplits=true \
+            -PbuildDate="${{ steps.meta.outputs.build_date }}" \
+            -PbuildNumber="${{ steps.meta.outputs.build_number }}" \
+            --no-daemon
+
+      - name: Package split APKs in exact order and prepare notes data
+        id: apk
+        run: |
+          META_JSON="app/build/outputs/apk/release/output-metadata.json"
+          if [ ! -f "$META_JSON" ]; then
+            echo "::error::找不到 ${META_JSON}"
+            exit 1
+          fi
+
+          APP_VERSION_NAME=$(jq -r '.elements[0].versionName' "$META_JSON")
+          APP_VERSION_CODE=$(jq -r '.elements[0].versionCode' "$META_JSON")
+          mkdir -p dist
+          rm -f dist/*.apk
+
+          SUMMARY_FILE="${RUNNER_TEMP}/current_build_table.md"
+          : > "$SUMMARY_FILE"
+
+          # 固定架構順序：全架構 -> arm64-v8a -> armeabi-v7a -> x86 -> x86_64
+          ABI_ORDER=("universal" "arm64-v8a" "armeabi-v7a" "x86" "x86_64")
+          PACKAGED_COUNT=0
+
+          for ABI in "${ABI_ORDER[@]}"; do
+            if [ "$ABI" = "universal" ]; then
+              OUT_FILE=$(jq -r '.elements[] | select(((.filters // []) | map(select(.filterType == "ABI")) | length) == 0) | .outputFile' "$META_JSON" | head -n 1)
+              ABI_LABEL="全架構"
+              ABI_SUFFIX=""
+            else
+              OUT_FILE=$(jq -r --arg abi "$ABI" '.elements[] | select(((.filters // []) | map(select(.filterType == "ABI" and .value == $abi)) | length) > 0) | .outputFile' "$META_JSON" | head -n 1)
+              ABI_LABEL="$ABI"
+              ABI_SUFFIX=".${ABI}"
+            fi
+
+            if [ -z "$OUT_FILE" ] || [ "$OUT_FILE" = "null" ]; then
+              echo "::warning::找不到架構 ${ABI} 的 APK 輸出"
+              continue
+            fi
+
+            APK_SRC="app/build/outputs/apk/release/${OUT_FILE}"
+            if [ ! -f "$APK_SRC" ]; then
+              echo "::error::找不到 APK 檔案：${APK_SRC}"
+              exit 1
+            fi
+
+            # 檔名加入反向序號前綴確保新→舊；副檔名前加上「.架構」（全架構不加）
+            # ASCII 順序：.apk < .arm64-v8a.apk < .armeabi-v7a.apk < .x86.apk < .x86_64.apk
+            APK_NAME="${{ steps.meta.outputs.sort_key }}_MediaConverter-${{ steps.meta.outputs.release_version }}-release${ABI_SUFFIX}.apk"
+            cp "$APK_SRC" "dist/${APK_NAME}"
+
+            APK_SIZE_BYTES=$(stat -c%s "dist/${APK_NAME}")
+            APK_SIZE_MB=$(awk "BEGIN { printf \"%.2f\", ${APK_SIZE_BYTES}/1048576 }")
+            APK_SHA256=$(sha256sum "dist/${APK_NAME}" | awk '{print $1}')
+
+            echo "| ${ABI_LABEL} | \`${APK_NAME}\` | \`${APK_SIZE_MB} MB\` | \`${APK_SHA256:0:16}...\` |" >> "$SUMMARY_FILE"
+            echo "Built [${ABI_LABEL}] ${APK_NAME} (${APK_SIZE_MB} MB) — versionName=${APP_VERSION_NAME}, versionCode=${APP_VERSION_CODE}"
+            PACKAGED_COUNT=$((PACKAGED_COUNT + 1))
+          done
+
+          if [ "$PACKAGED_COUNT" -eq 0 ]; then
+            echo "::error::未產生任何 release APK"
+            exit 1
+          fi
+
+          echo "app_version_name=${APP_VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "app_version_code=${APP_VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "packaged_count=${PACKAGED_COUNT}" >> "$GITHUB_OUTPUT"
+
+      - name: Move Preview tag to current commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa "${RELEASE_TAG}" -m "Preview ${{ steps.meta.outputs.release_version }}"
+          git push origin "refs/tags/${RELEASE_TAG}" --force
+
+      - name: Upload new Release APKs to Preview release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "Preview ${{ steps.meta.outputs.release_version }}"
+          prerelease: true
+          make_latest: false
+          files: dist/*.apk
+
+      - name: Keep latest 5 builds sorted newest-to-oldest and update notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ASSETS_JSON=$(gh release view "${RELEASE_TAG}" --json assets)
+          # 以反向序號前綴（第一位底線之前）分組，保留最新 5 個構建批次
+          mapfile -t SORT_KEYS < <(
+            echo "$ASSETS_JSON" | jq -r '.assets | map(select(.name | endswith(".apk"))) | map(.name | split("_")[0]) | unique | sort | .[]'
+          )
+
+          KEY_COUNT=${#SORT_KEYS[@]}
+          echo "Unique build groups currently in ${RELEASE_TAG}: ${KEY_COUNT}"
+
+          if [ "$KEY_COUNT" -gt "$MAX_RETAINED_BUILDS" ]; then
+            EXPIRED_KEYS=("${SORT_KEYS[@]:MAX_RETAINED_BUILDS}")
+            for EXP_KEY in "${EXPIRED_KEYS[@]}"; do
+              mapfile -t EXPIRED_ASSETS < <(
+                echo "$ASSETS_JSON" | jq -r --arg prefix "${EXP_KEY}_" '.assets | map(select((.name | endswith(".apk")) and (.name | startswith($prefix)))) | .[].name'
+              )
+              for OLD_ASSET in "${EXPIRED_ASSETS[@]}"; do
+                echo "Deleting expired asset (group ${EXP_KEY}): ${OLD_ASSET}"
+                gh release delete-asset "${RELEASE_TAG}" "${OLD_ASSET}" --yes || true
+              done
+            done
+          fi
+
+          # 依「新構建 → 舊構建」且每個構建內依「全架構 → arm64-v8a → armeabi-v7a → x86 → x86_64」輸出保留清單
+          RETAINED_JSON=$(gh release view "${RELEASE_TAG}" --json assets)
+          RETAINED_LIST_FILE="${RUNNER_TEMP}/retained_list.md"
+          : > "$RETAINED_LIST_FILE"
+
+          mapfile -t KEPT_KEYS < <(
+            echo "$RETAINED_JSON" | jq -r '.assets | map(select(.name | endswith(".apk"))) | map(.name | split("_")[0]) | unique | sort | .[]'
+          )
+
+          for KEY in "${KEPT_KEYS[@]}"; do
+            FIRST_NAME=$(echo "$RETAINED_JSON" | jq -r --arg p "${KEY}_" '.assets | map(select((.name | endswith(".apk")) and (.name | startswith($p)))) | sort_by(.name) | .[0].name // ""')
+            VER_LABEL=$(echo "$FIRST_NAME" | sed -E 's/^[0-9]+_MediaConverter-([^-]+)-release.*/\1/')
+            echo "#### ${VER_LABEL}" >> "$RETAINED_LIST_FILE"
+            echo "$RETAINED_JSON" | jq -r --arg p "${KEY}_" '
+              def abi_rank($n):
+                if ($n | endswith("-release.apk")) then 0
+                elif ($n | endswith(".arm64-v8a.apk")) then 1
+                elif ($n | endswith(".armeabi-v7a.apk")) then 2
+                elif ($n | endswith(".x86.apk")) then 3
+                elif ($n | endswith(".x86_64.apk")) then 4
+                else 9 end;
+              def abi_label($n):
+                if ($n | endswith("-release.apk")) then "全架構"
+                elif ($n | endswith(".arm64-v8a.apk")) then "arm64-v8a"
+                elif ($n | endswith(".armeabi-v7a.apk")) then "armeabi-v7a"
+                elif ($n | endswith(".x86.apk")) then "x86"
+                elif ($n | endswith(".x86_64.apk")) then "x86_64"
+                else "other" end;
+              .assets
+              | map(select((.name | endswith(".apk")) and (.name | startswith($p))))
+              | sort_by([abi_rank(.name), .name])
+              | .[]
+              | "- **" + abi_label(.name) + "**：[" + .name + "](" + .url + ") (`" + (((.size / 1048576 * 100) | round) / 100 | tostring) + " MB`)"
+            ' >> "$RETAINED_LIST_FILE"
+            echo "" >> "$RETAINED_LIST_FILE"
+          done
+
+          {
+            echo "## 媒體轉換 Preview 自動構建"
+            echo ""
+            echo "### 最新構建資訊"
+            echo "- **Release 版本號**：\`${{ steps.meta.outputs.release_version }}\`"
+            echo "- **APK 實際版本 (\`versionName\`)**：\`${{ steps.apk.outputs.app_version_name }}\`"
+            echo "- **版本代碼 (\`versionCode\`)**：\`${{ steps.apk.outputs.app_version_code }}\`"
+            echo "- **架構數量**：\`${{ steps.apk.outputs.packaged_count }}\` 個（全架構、arm64-v8a、armeabi-v7a、x86、x86_64；僅 Release，已啟用 R8 壓縮與資源精簡）"
+            echo "- **Commit**：\`${{ github.sha }}\`"
+            echo ""
+            echo "| 架構 | 檔名 | 大小 | SHA-256 |"
+            echo "| --- | --- | --- | --- |"
+            cat "${RUNNER_TEMP}/current_build_table.md"
+            if [ "${{ steps.signing.outputs.using_secret_keystore }}" = "false" ]; then
+              echo ""
+              echo "> ⚠️ 本次使用臨時簽章金鑰打包（未設定 \`RELEASE_KEYSTORE_BASE64\` / \`STORE_PASSWORD\` / \`KEY_PASSWORD\` Secrets）。如需跨版本覆蓋安裝，請在 Repo Secrets 設定固定簽章金鑰。"
+            fi
+            echo ""
+            echo "### 保留版本（最多 ${MAX_RETAINED_BUILDS} 個構建，新 → 舊）"
+            cat "$RETAINED_LIST_FILE"
+          } > "${RUNNER_TEMP}/release_notes.md"
+
+          gh release edit "${RELEASE_TAG}" \
+            --title "Preview ${{ steps.meta.outputs.release_version }}" \
+            --notes-file "${RUNNER_TEMP}/release_notes.md"

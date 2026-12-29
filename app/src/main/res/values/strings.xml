@@ -5,7 +5,8 @@
     <!-- Navigation -->
     <string name="nav_mixer">混音軌道</string>
     <string name="nav_export">輸出格式</string>
-    <string name="nav_history">轉換紀錄</string>
+    <string name="nav_history">任務</string>
+    <string name="nav_settings">設定</string>
 
     <!-- Actions -->
     <string name="action_import_container">匯入多軌容器檔</string>
@@ -29,22 +30,22 @@
     <string name="action_stop">停止</string>
     <string name="action_mute">靜音</string>
     <string name="action_solo">獨奏</string>
-    <string name="action_open_history">前往轉換紀錄</string>
+    <string name="action_open_history">前往任務</string>
     <string name="action_reset_track">重設參數</string>
+    <string name="action_choose_folder">選擇資料夾</string>
+    <string name="action_change_folder">變更</string>
+    <string name="action_clear_folder">清除</string>
 
     <!-- Empty states -->
     <string name="empty_mixer_title">匯入多軌道音訊開始混音</string>
-    <string name="empty_mixer_desc">支援單一多軌容器（.opus / .ogg / .webm / .mkv / .mka / .m4a / .mp4），也可一次多選多個獨立 Opus 或音訊檔進行軌道合併與轉檔。</string>
-    <string name="empty_mixer_formats_hint">支援輸出：M4A · WAV · FLAC · OPUS · OGG</string>
-    <string name="empty_history_title">尚無轉換紀錄</string>
+    <string name="empty_mixer_desc">支援 .opus / .ogg / .webm / .mkv / .mka / .m4a / .mp4 / .aac / .mp3 / .flac / .wav / .aiff / .3gp / .amr 等音訊與多聲道分軌 Opus。</string>
+    <string name="empty_mixer_formats_hint">輸出：M4A · AAC · WAV · FLAC · AIFF · OPUS · OGG · WEBM · 3GP · AMR</string>
+    <string name="empty_history_title">尚無已完成任務</string>
     <string name="empty_history_desc">完成合併轉換的音訊檔會自動保存於此，隨時可試聽、分享或匯出至裝置資料夾。</string>
 
     <!-- Merge modes -->
-    <string name="merge_mode_label">合併方式</string>
     <string name="merge_mode_overlay">混音疊加</string>
-    <string name="merge_mode_overlay_desc">同時疊加已勾選軌道並混成單一音檔</string>
     <string name="merge_mode_concat">依序串接</string>
-    <string name="merge_mode_concat_desc">依照軌道順序頭尾相接為連續音檔</string>
 
     <!-- Track settings -->
     <string name="track_gain">音量增益</string>
@@ -56,14 +57,46 @@
     <string name="track_pan_right">右 %1$d%%</string>
     <string name="track_pan_center">置中</string>
     <string name="track_selected_summary">已選 %1$d / %2$d 軌</string>
+    <string name="label_container_file">容器檔</string>
+    <string name="label_multi_tracks">多選音軌</string>
+    <string name="label_track_index">軌道 %1$d</string>
+    <string name="label_selected_folder">已選資料夾</string>
+
+    <!-- Format hints -->
+    <string name="format_hint_m4a">全平台相容性最佳，檔案小音質均衡</string>
+    <string name="format_hint_aac">標準 ADTS 原始串流，播放器與網頁相容</string>
+    <string name="format_hint_wav">未壓縮無損格式，適合後期剪輯使用</string>
+    <string name="format_hint_flac">無損壓縮，完整保留原始動態細節</string>
+    <string name="format_hint_aiff">未壓縮無損格式，相容 macOS 與專業音訊工作站</string>
+    <string name="format_hint_opus">低位元率高解析，語音與串流首選</string>
+    <string name="format_hint_ogg">標準 Ogg 容器封裝之 Opus 音訊</string>
+    <string name="format_hint_webm">WebM 容器封裝之 Opus，適合網頁播放與分享</string>
+    <string name="format_hint_3gp">輕量 3GPP 容器 AAC 音訊，老舊裝置相容</string>
+    <string name="format_hint_amr_wb">寬頻語音編碼（16 kHz 單聲道），檔案極小</string>
+    <string name="format_hint_amr_nb">窄頻通話語音編碼（8 kHz 單聲道），最小體積</string>
 
     <!-- Export settings -->
     <string name="export_format_title">輸出音訊格式</string>
+    <string name="export_import_first_title">請先選擇輸入檔案</string>
+    <string name="export_import_first_desc">匯入音訊或容器檔後，才會顯示可用的輸出格式與對應的音訊參數設定。</string>
     <string name="export_sample_rate_title">取樣率</string>
+    <string name="export_sample_rate_follow_source">跟隨來源</string>
+    <string name="export_sample_rate_follow_pending">跟隨來源取樣率（匯入音軌後自動偵測）</string>
+    <string name="export_sample_rate_follow_resolved">目前套用：%1$s</string>
+    <string name="export_sample_rate_follow_adjusted">來源 %1$s，目前輸出格式不支援，已自動調整為 %2$s</string>
+    <string name="export_select_format_prompt">請先選擇上方輸出格式，以顯示對應的取樣率、聲道與音訊設定。</string>
+    <string name="action_choose_format">選擇格式</string>
+    <string name="error_no_format_selected">請先選擇輸出格式</string>
     <string name="export_channels_title">聲道配置</string>
     <string name="export_bitrate_title">目標位元率</string>
+    <string name="export_bit_depth_title">位元深度 / 無損位元率</string>
+    <string name="export_lossless_bitrate_hint">無損等效位元率：約 %1$,d kbps（%2$s · %3$d-bit）</string>
+    <string name="export_channel_follow_source">跟隨原始</string>
     <string name="export_channel_stereo">立體聲 (2ch)</string>
     <string name="export_channel_mono">單聲道 (1ch)</string>
+    <string name="export_channel_follow_pending">跟隨原始檔案（匯入音軌後自動偵測）</string>
+    <string name="export_channel_follow_resolved">目前套用：%1$s（%2$dch）</string>
+    <string name="export_channel_follow_clamped">原始 %1$dch，目前輸出格式上限為 %2$dch，已自動降混</string>
     <string name="export_limiter_title">防爆音限制器與柔化</string>
     <string name="export_limiter_desc">在多軌疊加時自動抑制峰值破音，避免輸出音量過載失真</string>
     <string name="export_normalize_title">自動音量標準化</string>
@@ -75,25 +108,72 @@
     <string name="export_lossless_badge">無損</string>
     <string name="export_lossy_badge">壓縮</string>
     <string name="export_output_preview">輸出預覽</string>
+    <string name="label_estimated_prefix">預估 %1$s</string>
+    <string name="label_no_tracks_yet">尚未匯入音軌</string>
+    <string name="label_mono_short">單聲道</string>
+    <string name="label_stereo_short">立體聲</string>
+    <string name="label_lossless_short">無損</string>
+    <string name="default_output_filename">媒體轉換_輸出</string>
+    <string name="default_merge_suffix">合併</string>
+
+    <!-- Unified output folder -->
+    <string name="export_folder_title">統一輸出資料夾</string>
+    <string name="export_folder_unset">未指定（僅暫存於 App 任務內）</string>
+    <string name="export_folder_hint">每次轉換完成後將自動複製一份到此資料夾，無需逐次手動選擇儲存位置。</string>
+    <string name="badge_saved_to_folder">已自動儲存</string>
+    <string name="history_saved_folder_prefix">已輸出至：%1$s</string>
+
+    <!-- Settings & Language -->
+    <string name="settings_title">設定</string>
+    <string name="settings_about_title">關於應用程式</string>
+    <string name="settings_version_label">版本 %1$s (Build %2$d)</string>
+    <string name="settings_language_title">介面語言</string>
+    <string name="settings_language_system">跟隨系統</string>
+    <string name="settings_language_desc">可即時切換應用程式顯示語言</string>
+
+    <!-- History -->
+    <string name="label_count_suffix">%1$d 筆</string>
+    <string name="label_tracks_merged">%1$d 軌合併：%2$s</string>
+    <string name="label_more_tracks">%1$s 等 %2$d 軌</string>
+    <string name="history_tab_in_progress">進行中</string>
+    <string name="history_tab_completed">轉換完成</string>
+    <string name="history_tab_failed">轉換失敗</string>
+    <string name="history_status_in_progress">進行中</string>
+    <string name="history_status_failed">失敗</string>
+    <string name="history_failed_reason">失敗原因：%1$s</string>
+    <string name="history_empty_in_progress_title">目前沒有進行中的轉換</string>
+    <string name="history_empty_in_progress_desc">開始合併轉換後，可在此即時檢視進度或取消工作。</string>
+    <string name="history_empty_failed_title">沒有失敗任務</string>
+    <string name="history_empty_failed_desc">若有格式不相容或解碼錯誤的任務，會自動記錄於此方便排查。</string>
 
     <!-- Progress & dialogs -->
     <string name="converting_title">正在合併與轉換音訊…</string>
     <string name="converting_stage_decode">正在解碼並取樣音軌</string>
     <string name="converting_stage_mix">正在混音與音壓處理</string>
     <string name="converting_stage_encode">正在編碼輸出檔案</string>
+    <string name="status_mixing_overlay">混音疊加 %1$d 條軌道</string>
+    <string name="status_mixing_concat">依序串接 %1$d 條軌道</string>
+    <string name="status_mixing_float">%1$d 軌浮點混音處理中</string>
     <string name="converting_complete_title">轉換完成</string>
     <string name="converting_complete_desc">已成功合併 %1$d 條音軌並輸出為 %2$s</string>
     <string name="importing_tracks">正在解析多軌道資訊…</string>
     <string name="error_no_tracks_selected">請至少勾選一條要合併的音軌</string>
+    <string name="error_all_muted">所有已勾選的音軌都處於靜音狀態</string>
+    <string name="error_decode_empty">解碼結果為空，請檢查來源音訊是否損壞</string>
+    <string name="error_mix_empty">混音輸出沒有任何有效取樣資料</string>
+    <string name="error_conversion_failed">轉換失敗：%1$s</string>
     <string name="error_no_audio_track">找不到可用的音訊軌道，請確認檔案格式是否支援</string>
+    <string name="toast_conversion_cancelled">已取消合併轉換</string>
     <string name="toast_saved_success">已儲存至裝置指定位置</string>
     <string name="toast_save_failed">儲存失敗，請重試</string>
-    <string name="toast_deleted">已刪除轉換紀錄</string>
+    <string name="toast_folder_set">已設定統一輸出資料夾：%1$s</string>
+    <string name="toast_folder_cleared">已清除統一輸出資料夾</string>
+    <string name="toast_folder_save_failed">自動寫入輸出資料夾失敗，檔案已保留在任務中</string>
+    <string name="toast_deleted">已刪除任務</string>
     <string name="toast_imported_tracks">已匯入 %1$d 條音軌</string>
     <string name="delete_confirm_title">刪除此轉換檔？</string>
-    <string name="delete_confirm_desc">將同時移除紀錄與應用程式內暫存的「%1$s」。</string>
+    <string name="delete_confirm_desc">將同時移除任務與應用程式內暫存的「%1$s」。</string>
     <string name="cd_studio_hero">多軌道音波匯聚成單一輸出訊號的視覺插圖</string>
-    <string name="cd_track_checkbox">勾選或取消勾選此音軌</string>
     <string name="cd_expand_track">展開或收合軌道微調控制</string>
     <string name="cd_remove_track">移除此音軌</string>
 </resources>

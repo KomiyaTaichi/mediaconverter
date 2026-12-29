@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,11 +20,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,6 +34,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -57,10 +60,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.audio.FormatSupport
+import com.example.data.AppLanguage
 import com.example.data.ConvertedRecordEntity
 import com.example.model.ConversionProgress
 import com.example.model.ConversionStage
 import com.example.model.PlaybackState
+import kotlin.math.sin
 
 @Composable
 fun FormatBadge(
@@ -109,7 +114,7 @@ fun MiniWaveform(
 
         for (i in 0 until barCount) {
             val amp = when {
-                isLoading -> 0.18f + 0.12f * kotlin.math.sin(i * 0.6f).toFloat().coerceAtLeast(0f)
+                isLoading -> 0.18f + 0.12f * sin(i * 0.6f).coerceAtLeast(0f)
                 peaks.isEmpty() -> 0.22f
                 else -> peaks[i].coerceIn(0.10f, 1f)
             }
@@ -345,6 +350,12 @@ fun ConversionCompleteDialog(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FormatBadge(record.formatName, MaterialTheme.colorScheme.primary)
+                            if (!record.savedFolderName.isNullOrBlank()) {
+                                FormatBadge(
+                                    stringResource(R.string.badge_saved_to_folder),
+                                    MaterialTheme.colorScheme.secondary,
+                                )
+                            }
                             Text(
                                 text = "${FormatSupport.formatDuration(record.durationMs)} · ${FormatSupport.formatFileSize(record.fileSizeBytes)}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -352,12 +363,28 @@ fun ConversionCompleteDialog(
                                 modifier = Modifier.align(Alignment.CenterVertically),
                             )
                         }
+                        val chText = if (record.channels == 1) {
+                            stringResource(R.string.label_mono_short)
+                        } else {
+                            stringResource(R.string.label_stereo_short)
+                        }
+                        val brText = if (record.bitrateKbps > 0) {
+                            " · ${record.bitrateKbps} kbps"
+                        } else {
+                            " · ${stringResource(R.string.label_lossless_short)}"
+                        }
                         Text(
-                            text = "${FormatSupport.formatSampleRate(record.sampleRate)} · ${if (record.channels == 1) "單聲道" else "立體聲"}" +
-                                if (record.bitrateKbps > 0) " · ${record.bitrateKbps} kbps" else " · 無損",
+                            text = "${FormatSupport.formatSampleRate(record.sampleRate)} · $chText$brText",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (!record.savedFolderName.isNullOrBlank()) {
+                            Text(
+                                text = stringResource(R.string.history_saved_folder_prefix, record.savedFolderName),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
                     }
                 }
                 Row(
@@ -419,7 +446,7 @@ fun ConversionCompleteDialog(
                 modifier = Modifier.testTag("result_open_history_button"),
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.History,
+                    imageVector = Icons.Rounded.TaskAlt,
                     contentDescription = null,
                     modifier = Modifier.size(16.dp),
                 )
@@ -432,6 +459,58 @@ fun ConversionCompleteDialog(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("result_close_button"),
             ) {
+                Text(stringResource(R.string.action_close))
+            }
+        },
+    )
+}
+
+@Composable
+fun LanguagePickerDialog(
+    selectedLanguage: AppLanguage,
+    onSelect: (AppLanguage) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text(stringResource(R.string.settings_language_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                AppLanguage.entries.forEach { lang ->
+                    val label = if (lang == AppLanguage.SYSTEM) {
+                        stringResource(R.string.settings_language_system)
+                    } else {
+                        lang.nativeLabel
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSelect(lang) }
+                            .padding(horizontal = 8.dp, vertical = 10.dp)
+                            .testTag("language_option_${lang.name.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = selectedLanguage == lang,
+                            onClick = { onSelect(lang) },
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = MaterialTheme.colorScheme.primary,
+                            ),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.action_close))
             }
         },

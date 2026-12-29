@@ -1,7 +1,14 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -29,6 +36,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -40,7 +48,6 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.MergeType
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -165,8 +172,8 @@ fun MixerScreen(
                     )
                 }
             }
-            if (uiState.tracks.isNotEmpty()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (uiState.tracks.isNotEmpty()) {
                     IconButton(
                         onClick = onImportMultiple,
                         modifier = Modifier.testTag("header_add_tracks_button"),
@@ -305,7 +312,7 @@ fun MixerScreen(
                             label = { Text(stringResource(R.string.merge_mode_concat)) },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Rounded.MergeType,
+                                    imageVector = Icons.AutoMirrored.Rounded.MergeType,
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -337,7 +344,7 @@ fun MixerScreen(
                             Icon(Icons.Rounded.AudioFile, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "容器檔",
+                                text = stringResource(R.string.label_container_file),
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                             )
@@ -353,7 +360,7 @@ fun MixerScreen(
                             Icon(Icons.Rounded.LibraryMusic, null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                text = "多選音軌",
+                                text = stringResource(R.string.label_multi_tracks),
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                             )
@@ -418,7 +425,15 @@ fun MixerScreen(
 
             // Sticky Bottom Export Bar
             val estimatedMs = uiState.estimatedDurationMs
-            val estimatedBytes = FormatSupport.estimateOutputBytes(uiState.exportSettings, estimatedMs)
+            val selectedFmt = uiState.exportSettings.format
+            val resolvedCh = uiState.channelResolution.resolvedChannels
+            val resolvedSr = uiState.sampleRateResolution.resolvedSampleRate
+            val estimatedBytes = FormatSupport.estimateOutputBytes(
+                settings = uiState.exportSettings,
+                durationMs = estimatedMs,
+                resolvedChannels = resolvedCh,
+                resolvedSampleRate = resolvedSr,
+            )
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -438,36 +453,62 @@ fun MixerScreen(
                             .padding(vertical = 2.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            FormatBadge(
-                                text = uiState.exportSettings.format.shortLabel,
-                                accentColor = MaterialTheme.colorScheme.primary,
-                            )
+                        if (selectedFmt != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FormatBadge(
+                                    text = selectedFmt.shortLabel,
+                                    accentColor = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "${FormatSupport.formatSampleRate(resolvedSr)} · ${resolvedCh}ch",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = stringResource(R.string.nav_export),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
                             Text(
-                                text = FormatSupport.formatSampleRate(uiState.exportSettings.sampleRate),
+                                text = "${FormatSupport.formatDuration(estimatedMs)} · ${stringResource(R.string.label_estimated_prefix, FormatSupport.formatFileSize(estimatedBytes))}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = stringResource(R.string.nav_export),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = stringResource(R.string.error_no_format_selected),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Text(
+                                text = FormatSupport.formatDuration(estimatedMs),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = stringResource(R.string.nav_export),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(14.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        Text(
-                            text = "${FormatSupport.formatDuration(estimatedMs)} · 預估 ${FormatSupport.formatFileSize(estimatedBytes)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
                     Button(
-                        onClick = onStartConversion,
+                        onClick = if (selectedFmt != null) onStartConversion else onOpenExportSettings,
                         enabled = uiState.selectedCount > 0 && uiState.conversionProgress == null,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -479,7 +520,11 @@ fun MixerScreen(
                             .testTag("mixer_convert_button"),
                     ) {
                         Text(
-                            text = stringResource(R.string.action_convert_merge),
+                            text = if (selectedFmt != null) {
+                                stringResource(R.string.action_convert_merge)
+                            } else {
+                                stringResource(R.string.action_choose_format)
+                            },
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
@@ -646,7 +691,9 @@ private fun TrackRackCard(
     val cardAlpha = if (track.isSelected && !track.isMuted) 1f else 0.72f
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(
@@ -835,8 +882,8 @@ private fun TrackRackCard(
                 // Expandable fine-tune drawer
                 AnimatedVisibility(
                     visible = expanded,
-                    enter = expandVertically(),
-                    exit = shrinkVertically(),
+                    enter = fadeIn(tween(180)) + expandVertically(tween(220, easing = FastOutSlowInEasing)),
+                    exit = fadeOut(tween(140)) + shrinkVertically(tween(180, easing = FastOutSlowInEasing)),
                 ) {
                     Column(
                         modifier = Modifier

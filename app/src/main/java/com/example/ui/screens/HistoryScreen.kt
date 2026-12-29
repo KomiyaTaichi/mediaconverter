@@ -1,16 +1,27 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,21 +31,35 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -44,17 +69,24 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.audio.FormatSupport
 import com.example.data.ConvertedRecordEntity
+import com.example.model.ConversionStage
+import com.example.model.ConversionStatus
 import com.example.model.PlaybackState
+import com.example.ui.ActiveConversionJob
 import com.example.ui.components.ActivePlaybackBar
 import com.example.ui.components.FormatBadge
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HistoryScreen(
+    activeJobs: List<ActiveConversionJob>,
     records: List<ConvertedRecordEntity>,
     playbackState: PlaybackState,
+    onCancelActiveJob: () -> Unit,
     onTogglePlay: (ConvertedRecordEntity) -> Unit,
     onSeek: (Long) -> Unit,
     onStopPlayback: () -> Unit,
@@ -64,6 +96,16 @@ fun HistoryScreen(
     modifier: Modifier = Modifier,
 ) {
     val dateFormat = remember { SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()) }
+    val completedRecords = remember(records) {
+        records.filter { it.status != ConversionStatus.FAILED.name }
+    }
+    val failedRecords = remember(records) {
+        records.filter { it.status == ConversionStatus.FAILED.name }
+    }
+
+    var selectedTab by rememberSaveable { mutableStateOf(ConversionStatus.COMPLETED) }
+
+    val totalCount = activeJobs.size + records.size
 
     Column(
         modifier = modifier.fillMaxSize(),
@@ -87,21 +129,76 @@ fun HistoryScreen(
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                if (records.isNotEmpty()) {
+                if (totalCount > 0) {
                     Text(
-                        text = "${records.size} 筆",
+                        text = stringResource(R.string.label_count_suffix, totalCount),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
 
-            if (playbackState.activeId != null && playbackState.isHistoryFile) {
+            // Status filter tabs: 進行中 / 轉換完成 / 轉換失敗
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChip(
+                    selected = selectedTab == ConversionStatus.IN_PROGRESS,
+                    onClick = { selectedTab = ConversionStatus.IN_PROGRESS },
+                    label = {
+                        Text("${stringResource(R.string.history_tab_in_progress)} (${activeJobs.size})")
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("history_tab_in_progress"),
+                )
+                FilterChip(
+                    selected = selectedTab == ConversionStatus.COMPLETED,
+                    onClick = { selectedTab = ConversionStatus.COMPLETED },
+                    label = {
+                        Text("${stringResource(R.string.history_tab_completed)} (${completedRecords.size})")
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("history_tab_completed"),
+                )
+                FilterChip(
+                    selected = selectedTab == ConversionStatus.FAILED,
+                    onClick = { selectedTab = ConversionStatus.FAILED },
+                    label = {
+                        Text("${stringResource(R.string.history_tab_failed)} (${failedRecords.size})")
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("history_tab_failed"),
+                )
+            }
+
+            if (selectedTab == ConversionStatus.COMPLETED &&
+                playbackState.activeId != null &&
+                playbackState.isHistoryFile
+            ) {
                 ActivePlaybackBar(
                     playback = playbackState,
                     onTogglePlayPause = {
                         val id = playbackState.activeId.removePrefix("history_").toLongOrNull()
-                        val rec = records.find { it.id == id }
+                        val rec = completedRecords.find { it.id == id }
                         if (rec != null) onTogglePlay(rec)
                     },
                     onSeek = onSeek,
@@ -110,173 +207,103 @@ fun HistoryScreen(
                 )
             }
 
-            if (records.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .background(MaterialTheme.colorScheme.surfaceContainer, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.History,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(32.dp),
-                        )
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        text = stringResource(R.string.empty_history_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = stringResource(R.string.empty_history_desc),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(items = records, key = { it.id }) { record ->
-                        val isPlaying = playbackState.activeId == "history_${record.id}" && playbackState.isPlaying
-                        val accent = when (record.formatName) {
-                            "WAV", "FLAC" -> MaterialTheme.colorScheme.secondary
-                            else -> MaterialTheme.colorScheme.primary
-                        }
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(
-                                width = if (isPlaying) 1.5.dp else 1.dp,
-                                color = if (isPlaying) accent else MaterialTheme.colorScheme.outline,
-                            ),
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+            AnimatedContent(
+                targetState = selectedTab,
+                modifier = Modifier.weight(1f),
+                transitionSpec = {
+                    val forward = targetState.ordinal >= initialState.ordinal
+                    val enter = slideInHorizontally(
+                        animationSpec = tween(220, easing = FastOutSlowInEasing),
+                        initialOffsetX = { fullWidth -> if (forward) fullWidth / 6 else -fullWidth / 6 },
+                    ) + fadeIn(tween(180))
+                    val exit = slideOutHorizontally(
+                        animationSpec = tween(180, easing = FastOutSlowInEasing),
+                        targetOffsetX = { fullWidth -> if (forward) -fullWidth / 8 else fullWidth / 8 },
+                    ) + fadeOut(tween(140))
+                    enter togetherWith exit
+                },
+                label = "tasks_status_tab",
+            ) { tab ->
+                when (tab) {
+                    ConversionStatus.IN_PROGRESS -> {
+                        if (activeJobs.isEmpty()) {
+                            HistoryEmptyState(
+                                icon = Icons.Rounded.HourglassTop,
+                                title = stringResource(R.string.history_empty_in_progress_title),
+                                description = stringResource(R.string.history_empty_in_progress_desc),
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Text(
-                                            text = record.fileName,
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        ) {
-                                            FormatBadge(record.formatName, accent)
-                                            FormatBadge(record.mergeMode, MaterialTheme.colorScheme.tertiary)
-                                            Text(
-                                                text = dateFormat.format(Date(record.createdAtMillis)),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                            )
-                                        }
-                                    }
+                                items(items = activeJobs, key = { it.id }) { job ->
+                                    ActiveJobCard(
+                                        job = job,
+                                        dateFormat = dateFormat,
+                                        onCancel = onCancelActiveJob,
+                                        modifier = Modifier.animateItem(),
+                                    )
                                 }
+                            }
+                        }
+                    }
 
-                                Text(
-                                    text = buildString {
-                                        append(FormatSupport.formatDuration(record.durationMs))
-                                        append(" · ")
-                                        append(FormatSupport.formatFileSize(record.fileSizeBytes))
-                                        append(" · ")
-                                        append(FormatSupport.formatSampleRate(record.sampleRate))
-                                        append(" · ")
-                                        append(if (record.channels == 1) "1ch" else "2ch")
-                                        if (record.bitrateKbps > 0) {
-                                            append(" · ${record.bitrateKbps}k")
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = "${record.trackCount} 軌合併：${record.sourceSummary}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                    ConversionStatus.COMPLETED -> {
+                        if (completedRecords.isEmpty()) {
+                            HistoryEmptyState(
+                                icon = Icons.Rounded.TaskAlt,
+                                title = stringResource(R.string.empty_history_title),
+                                description = stringResource(R.string.empty_history_desc),
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(items = completedRecords, key = { it.id }) { record ->
+                                    val isPlaying = playbackState.activeId == "history_${record.id}" &&
+                                        playbackState.isPlaying
+                                    CompletedRecordCard(
+                                        record = record,
+                                        isPlaying = isPlaying,
+                                        dateFormat = dateFormat,
+                                        onTogglePlay = { onTogglePlay(record) },
+                                        onSaveToDevice = { onSaveToDevice(record) },
+                                        onShare = { onShare(record) },
+                                        onDeleteRequest = { onDeleteRequest(record) },
+                                        modifier = Modifier.animateItem(),
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    IconButton(
-                                        onClick = { onTogglePlay(record) },
-                                        modifier = Modifier.testTag("history_play_${record.id}"),
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                            contentDescription = if (isPlaying) {
-                                                stringResource(R.string.action_pause)
-                                            } else {
-                                                stringResource(R.string.action_play)
-                                            },
-                                            tint = if (isPlaying) accent else MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { onSaveToDevice(record) },
-                                        modifier = Modifier.testTag("history_save_${record.id}"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.FolderOpen,
-                                            contentDescription = stringResource(R.string.action_save_to_device),
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { onShare(record) },
-                                        modifier = Modifier.testTag("history_share_${record.id}"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Share,
-                                            contentDescription = stringResource(R.string.action_share),
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(4.dp))
-                                    IconButton(
-                                        onClick = { onDeleteRequest(record) },
-                                        modifier = Modifier.testTag("history_delete_${record.id}"),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = stringResource(R.string.action_delete),
-                                            tint = MaterialTheme.colorScheme.error,
-                                        )
-                                    }
+                    ConversionStatus.FAILED -> {
+                        if (failedRecords.isEmpty()) {
+                            HistoryEmptyState(
+                                icon = Icons.Rounded.CheckCircleOutline,
+                                title = stringResource(R.string.history_empty_failed_title),
+                                description = stringResource(R.string.history_empty_failed_desc),
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(items = failedRecords, key = { it.id }) { record ->
+                                    FailedRecordCard(
+                                        record = record,
+                                        dateFormat = dateFormat,
+                                        onDeleteRequest = { onDeleteRequest(record) },
+                                        modifier = Modifier.animateItem(),
+                                    )
                                 }
                             }
                         }
@@ -284,5 +311,409 @@ fun HistoryScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ActiveJobCard(
+    job: ActiveConversionJob,
+    dateFormat: SimpleDateFormat,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val stageLabel = when (job.stage) {
+        ConversionStage.DECODING -> stringResource(R.string.converting_stage_decode)
+        ConversionStage.MIXING -> stringResource(R.string.converting_stage_mix)
+        ConversionStage.ENCODING -> stringResource(R.string.converting_stage_encode)
+    }
+    val pct = (job.progress * 100).roundToInt().coerceIn(0, 100)
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("history_active_card_${job.id}"),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = job.fileName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FormatBadge(stringResource(R.string.history_status_in_progress), MaterialTheme.colorScheme.primary)
+                        FormatBadge(job.formatName, MaterialTheme.colorScheme.secondary)
+                        Text(
+                            text = dateFormat.format(Date(job.startedAtMillis)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Text(
+                    text = "$pct%",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            LinearProgressIndicator(
+                progress = { job.progress.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.outline,
+            )
+
+            Text(
+                text = "$stageLabel · ${job.statusDetail}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(R.string.label_tracks_merged, job.trackCount, job.sourceSummary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("history_cancel_job_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Cancel,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompletedRecordCard(
+    record: ConvertedRecordEntity,
+    isPlaying: Boolean,
+    dateFormat: SimpleDateFormat,
+    onTogglePlay: () -> Unit,
+    onSaveToDevice: () -> Unit,
+    onShare: () -> Unit,
+    onDeleteRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = when (record.formatName) {
+        "WAV", "FLAC", "AIFF" -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (isPlaying) 1.5.dp else 1.dp,
+            color = if (isPlaying) accent else MaterialTheme.colorScheme.outline,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = record.fileName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FormatBadge(record.formatName, accent)
+                        FormatBadge(record.mergeMode, MaterialTheme.colorScheme.tertiary)
+                        Text(
+                            text = dateFormat.format(Date(record.createdAtMillis)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = buildString {
+                    append(FormatSupport.formatDuration(record.durationMs))
+                    append(" · ")
+                    append(FormatSupport.formatFileSize(record.fileSizeBytes))
+                    append(" · ")
+                    append(FormatSupport.formatSampleRate(record.sampleRate))
+                    append(" · ")
+                    append(if (record.channels == 1) "1ch" else "2ch")
+                    if (record.bitrateKbps > 0) {
+                        append(" · ${record.bitrateKbps}k")
+                    }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = stringResource(R.string.label_tracks_merged, record.trackCount, record.sourceSummary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!record.savedFolderName.isNullOrBlank()) {
+                Text(
+                    text = stringResource(R.string.history_saved_folder_prefix, record.savedFolderName),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(
+                    onClick = onTogglePlay,
+                    modifier = Modifier.testTag("history_play_${record.id}"),
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) {
+                            stringResource(R.string.action_pause)
+                        } else {
+                            stringResource(R.string.action_play)
+                        },
+                        tint = if (isPlaying) accent else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                IconButton(
+                    onClick = onSaveToDevice,
+                    modifier = Modifier.testTag("history_save_${record.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = stringResource(R.string.action_save_to_device),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                IconButton(
+                    onClick = onShare,
+                    modifier = Modifier.testTag("history_share_${record.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = stringResource(R.string.action_share),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                IconButton(
+                    onClick = onDeleteRequest,
+                    modifier = Modifier.testTag("history_delete_${record.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = stringResource(R.string.action_delete),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FailedRecordCard(
+    record: ConvertedRecordEntity,
+    dateFormat: SimpleDateFormat,
+    onDeleteRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("history_failed_card_${record.id}"),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = record.fileName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FormatBadge(stringResource(R.string.history_status_failed), MaterialTheme.colorScheme.error)
+                        FormatBadge(record.formatName, MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = dateFormat.format(Date(record.createdAtMillis)),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            if (!record.errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = stringResource(R.string.history_failed_reason, record.errorMessage),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    )
+                }
+            }
+
+            Text(
+                text = stringResource(R.string.label_tracks_merged, record.trackCount, record.sourceSummary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                IconButton(
+                    onClick = onDeleteRequest,
+                    modifier = Modifier.testTag("history_delete_${record.id}"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = stringResource(R.string.action_delete),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryEmptyState(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainer, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(32.dp),
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = description,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }

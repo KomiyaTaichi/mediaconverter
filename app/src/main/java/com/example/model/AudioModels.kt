@@ -7,9 +7,10 @@ enum class OutputFormat(
     val mimeType: String,
     val codecMime: String,
     val isLossless: Boolean,
-    val hint: String,
     val defaultBitrateKbps: Int,
     val supportedBitrates: List<Int>,
+    val maxChannels: Int = 2,
+    val supportedBitDepths: List<Int> = emptyList(),
 ) {
     M4A(
         displayName = "M4A (AAC-LC)",
@@ -18,20 +19,29 @@ enum class OutputFormat(
         mimeType = "audio/mp4",
         codecMime = "audio/mp4a-latm",
         isLossless = false,
-        hint = "全平台相容性最佳，檔案小音質均衡",
         defaultBitrateKbps = 192,
-        supportedBitrates = listOf(64, 96, 128, 192, 256, 320),
+        supportedBitrates = listOf(64, 96, 128, 192, 256, 320, 384, 512),
+    ),
+    AAC(
+        displayName = "AAC (ADTS)",
+        shortLabel = "AAC",
+        extension = "aac",
+        mimeType = "audio/aac",
+        codecMime = "audio/mp4a-latm",
+        isLossless = false,
+        defaultBitrateKbps = 160,
+        supportedBitrates = listOf(64, 96, 128, 160, 192, 256, 320, 384, 512),
     ),
     WAV(
-        displayName = "WAV (PCM 16-bit)",
+        displayName = "WAV (PCM)",
         shortLabel = "WAV",
         extension = "wav",
         mimeType = "audio/wav",
         codecMime = "audio/raw",
         isLossless = true,
-        hint = "未壓縮無損格式，適合後期剪輯使用",
         defaultBitrateKbps = 0,
         supportedBitrates = emptyList(),
+        supportedBitDepths = listOf(16, 24),
     ),
     FLAC(
         displayName = "FLAC",
@@ -40,9 +50,20 @@ enum class OutputFormat(
         mimeType = "audio/flac",
         codecMime = "audio/flac",
         isLossless = true,
-        hint = "無損壓縮，完整保留原始動態細節",
         defaultBitrateKbps = 0,
         supportedBitrates = emptyList(),
+        supportedBitDepths = listOf(16, 24),
+    ),
+    AIFF(
+        displayName = "AIFF (PCM)",
+        shortLabel = "AIFF",
+        extension = "aiff",
+        mimeType = "audio/aiff",
+        codecMime = "audio/raw",
+        isLossless = true,
+        defaultBitrateKbps = 0,
+        supportedBitrates = emptyList(),
+        supportedBitDepths = listOf(16, 24),
     ),
     OPUS(
         displayName = "OPUS",
@@ -51,9 +72,8 @@ enum class OutputFormat(
         mimeType = "audio/opus",
         codecMime = "audio/opus",
         isLossless = false,
-        hint = "低位元率高解析，語音與串流首選",
         defaultBitrateKbps = 128,
-        supportedBitrates = listOf(32, 64, 96, 128, 160, 256),
+        supportedBitrates = listOf(32, 64, 96, 128, 160, 256, 320, 510),
     ),
     OGG(
         displayName = "OGG (Opus)",
@@ -62,9 +82,50 @@ enum class OutputFormat(
         mimeType = "audio/ogg",
         codecMime = "audio/opus",
         isLossless = false,
-        hint = "標準 Ogg 容器封裝之 Opus 音訊",
         defaultBitrateKbps = 128,
-        supportedBitrates = listOf(32, 64, 96, 128, 160, 256),
+        supportedBitrates = listOf(32, 64, 96, 128, 160, 256, 320, 510),
+    ),
+    WEBM(
+        displayName = "WebM (Opus)",
+        shortLabel = "WEBM",
+        extension = "webm",
+        mimeType = "audio/webm",
+        codecMime = "audio/opus",
+        isLossless = false,
+        defaultBitrateKbps = 128,
+        supportedBitrates = listOf(32, 64, 96, 128, 160, 256, 320, 510),
+    ),
+    THREE_GP(
+        displayName = "3GP (AAC)",
+        shortLabel = "3GP",
+        extension = "3gp",
+        mimeType = "audio/3gpp",
+        codecMime = "audio/mp4a-latm",
+        isLossless = false,
+        defaultBitrateKbps = 96,
+        supportedBitrates = listOf(64, 96, 128, 160, 192),
+    ),
+    AMR_WB(
+        displayName = "AMR-WB (16 kHz)",
+        shortLabel = "AWB",
+        extension = "awb",
+        mimeType = "audio/amr-wb",
+        codecMime = "audio/amr-wb",
+        isLossless = false,
+        defaultBitrateKbps = 24,
+        supportedBitrates = listOf(12, 16, 20, 24),
+        maxChannels = 1,
+    ),
+    AMR_NB(
+        displayName = "AMR-NB (8 kHz)",
+        shortLabel = "AMR",
+        extension = "amr",
+        mimeType = "audio/amr",
+        codecMime = "audio/3gpp",
+        isLossless = false,
+        defaultBitrateKbps = 12,
+        supportedBitrates = listOf(5, 7, 8, 10, 12),
+        maxChannels = 1,
     ),
 }
 
@@ -73,10 +134,27 @@ enum class MergeMode {
     CONCATENATE,
 }
 
+enum class ChannelMode {
+    FOLLOW_SOURCE,
+    STEREO,
+    MONO,
+}
+
+enum class SampleRateMode {
+    FOLLOW_SOURCE,
+    FIXED,
+}
+
 enum class ConversionStage {
     DECODING,
     MIXING,
     ENCODING,
+}
+
+enum class ConversionStatus {
+    IN_PROGRESS,
+    COMPLETED,
+    FAILED,
 }
 
 data class AudioTrackItem(
@@ -105,14 +183,16 @@ data class AudioTrackItem(
 )
 
 data class ExportSettings(
-    val format: OutputFormat = OutputFormat.M4A,
+    val format: OutputFormat? = null,
+    val sampleRateMode: SampleRateMode = SampleRateMode.FOLLOW_SOURCE,
     val sampleRate: Int = 48000,
-    val channels: Int = 2,
+    val channelMode: ChannelMode = ChannelMode.FOLLOW_SOURCE,
     val bitrateKbps: Int = 192,
+    val pcmBitDepth: Int = 16,
     val mergeMode: MergeMode = MergeMode.OVERLAY,
     val enableSoftLimiter: Boolean = true,
     val enableNormalize: Boolean = true,
-    val outputFileName: String = "媒體轉換_輸出",
+    val outputFileName: String = "",
 )
 
 data class ConversionProgress(

@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,17 +11,25 @@ import com.example.audio.AudioEncoder
 import com.example.audio.AudioPreviewPlayer
 import com.example.audio.FormatSupport
 import com.example.audio.MultiTrackMixer
+import com.example.audio.OutputFolderWriter
 import com.example.audio.TrackInspector
+import com.example.data.AppLanguage
+import com.example.data.AppPreferences
 import com.example.data.ConvertedRecordEntity
 import com.example.data.ConvertedRecordRepository
 import com.example.data.OpusMixDatabase
+import com.example.data.UserPreferences
 import com.example.model.AudioTrackItem
+import com.example.model.ChannelMode
 import com.example.model.ConversionProgress
 import com.example.model.ConversionStage
+import com.example.model.ConversionStatus
 import com.example.model.ExportSettings
 import com.example.model.MergeMode
 import com.example.model.OutputFormat
 import com.example.model.PlaybackState
+import com.example.model.SampleRateMode
+import com.example.util.LocaleHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +45,22 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
 
+data class ActiveConversionJob(
+    val id: String,
+    val fileName: String,
+    val formatName: String,
+    val sampleRate: Int,
+    val channels: Int,
+    val bitrateKbps: Int,
+    val mergeMode: String,
+    val trackCount: Int,
+    val sourceSummary: String,
+    val stage: ConversionStage,
+    val progress: Float,
+    val statusDetail: String,
+    val startedAtMillis: Long = System.currentTimeMillis(),
+)
+
 data class OpusMixUiState(
     val tracks: List<AudioTrackItem> = emptyList(),
     val exportSettings: ExportSettings = ExportSettings(),
@@ -49,6 +74,21 @@ data class OpusMixUiState(
 
     val selectedCount: Int
         get() = tracks.count { it.isSelected }
+
+    val channelResolution: FormatSupport.ChannelResolution
+        get() = FormatSupport.resolveOutputChannels(
+            exportSettings.channelMode,
+            activeMixTracks(),
+            exportSettings.format ?: OutputFormat.M4A,
+        )
+
+    val sampleRateResolution: FormatSupport.SampleRateResolution
+        get() = FormatSupport.resolveOutputSampleRate(
+            exportSettings.sampleRateMode,
+            exportSettings.sampleRate,
+            activeMixTracks(),
+            exportSettings.format ?: OutputFormat.M4A,
+        )
 
     val estimatedDurationMs: Long
         get() {
@@ -75,6 +115,7 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
     private val repository = ConvertedRecordRepository(
         OpusMixDatabase.getInstance(appContext).convertedRecordDao(),
     )
+    private val appPreferences = AppPreferences(appContext)
     private val previewPlayer = AudioPreviewPlayer(viewModelScope)
 
     private val _uiState = MutableStateFlow(OpusMixUiState())
@@ -87,7 +128,17 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
             initialValue = emptyList(),
         )
 
+    val userPreferences: StateFlow<UserPreferences> = appPreferences.preferences
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = UserPreferences(),
+        )
+
     val playbackState: StateFlow<PlaybackState> = previewPlayer.state
+
+    private val _activeJobs = MutableStateFlow<List<ActiveConversionJob>>(emptyList())
+    val activeJobs: StateFlow<List<ActiveConversionJob>> = _activeJobs.asStateFlow()
 
     private var conversionJob: Job? = null
     private var nextAccentIndex = 0
@@ -97,6 +148,48 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
 
     private val workDir: File
         get() = File(appContext.cacheDir, "audio_work").apply { mkdirs() }
+
+    private fun localizedCtx() = LocaleHelper.wrapContext(appContext, userPreferences.value.language)
+
+    fun setLanguage(language: AppLanguage) {
+        viewModelScope.launch {
+            appPreferences.setLanguage(language)
+            LocaleHelper.syncPlatformLocale(appContext, language)
+        }
+    }
+
+    fun setOutputFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val lctx = localizedCtx()
+            runCatching {
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                appContext.contentResolver.takePersistableUriPermission(treeUri, flags)
+            }
+            val displayName = withContext(Dispatchers.IO) {
+                OutputFolderWriter.extractFolderDisplayName(appContext, treeUri)
+            }
+            appPreferences.setOutputFolder(treeUri.toString(), displayName)
+            _uiState.update {
+                it.copy(snackbarMessage = lctx.getString(R.string.toast_folder_set, displayName))
+            }
+        }
+    }
+
+    fun clearOutputFolder() {
+        viewModelScope.launch {
+            val oldUri = userPreferences.value.outputFolderUri
+            if (!oldUri.isNullOrBlank()) {
+                runCatching {
+                    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    appContext.contentResolver.releasePersistableUriPermission(Uri.parse(oldUri), flags)
+                }
+            }
+            appPreferences.clearOutputFolder()
+            _uiState.update {
+                it.copy(snackbarMessage = localizedCtx().getString(R.string.toast_folder_cleared))
+            }
+        }
+    }
 
     fun importUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
@@ -112,20 +205,22 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             } finally {
+                val lctx = localizedCtx()
                 _uiState.update { state ->
                     val combined = state.tracks + newlyImported
                     val updatedSettings = if (state.tracks.isEmpty() && newlyImported.isNotEmpty()) {
                         val baseName = newlyImported.first().sourceFileName.substringBeforeLast('.')
+                        val suffix = lctx.getString(R.string.default_merge_suffix)
                         state.exportSettings.copy(
-                            outputFileName = FormatSupport.sanitizeFileName("${baseName}_合併"),
+                            outputFileName = FormatSupport.sanitizeFileName("${baseName}_$suffix"),
                         )
                     } else {
                         state.exportSettings
                     }
                     val message = if (newlyImported.isEmpty()) {
-                        appContext.getString(R.string.error_no_audio_track)
+                        lctx.getString(R.string.error_no_audio_track)
                     } else {
-                        appContext.getString(R.string.toast_imported_tracks, newlyImported.size)
+                        lctx.getString(R.string.toast_imported_tracks, newlyImported.size)
                     }
                     state.copy(
                         tracks = combined,
@@ -225,7 +320,16 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
             previewPlayer.stop()
         }
         val remaining = _uiState.value.tracks.filterNot { it.id == id }
-        _uiState.update { it.copy(tracks = remaining) }
+        _uiState.update { state ->
+            state.copy(
+                tracks = remaining,
+                exportSettings = if (remaining.isEmpty()) {
+                    state.exportSettings.copy(format = null)
+                } else {
+                    state.exportSettings
+                },
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             inspector.cleanupUnusedFile(current.sourcePath, remaining)
         }
@@ -233,7 +337,12 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearAllTracks() {
         previewPlayer.stop()
-        _uiState.update { it.copy(tracks = emptyList()) }
+        _uiState.update { state ->
+            state.copy(
+                tracks = emptyList(),
+                exportSettings = state.exportSettings.copy(format = null),
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             inspector.clearAllWorkFiles()
         }
@@ -246,13 +355,17 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
     fun updateOutputFormat(format: OutputFormat) {
         if (!FormatSupport.isFormatSupported(format)) {
             _uiState.update {
-                it.copy(snackbarMessage = appContext.getString(R.string.export_device_unsupported))
+                it.copy(snackbarMessage = localizedCtx().getString(R.string.export_device_unsupported))
             }
             return
         }
         _uiState.update { state ->
             val old = state.exportSettings
-            val coercedRate = FormatSupport.coerceSampleRate(format, old.sampleRate)
+            val coercedRate = if (old.sampleRateMode == SampleRateMode.FIXED) {
+                FormatSupport.coerceSampleRate(format, old.sampleRate)
+            } else {
+                old.sampleRate
+            }
             val newBitrate = when {
                 format.isLossless -> 0
                 old.bitrateKbps in format.supportedBitrates -> old.bitrateKbps
@@ -270,18 +383,40 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateSampleRate(sampleRate: Int) {
         _uiState.update { state ->
-            val coerced = FormatSupport.coerceSampleRate(state.exportSettings.format, sampleRate)
-            state.copy(exportSettings = state.exportSettings.copy(sampleRate = coerced))
+            val fmt = state.exportSettings.format
+            val coerced = if (fmt != null) FormatSupport.coerceSampleRate(fmt, sampleRate) else sampleRate
+            state.copy(
+                exportSettings = state.exportSettings.copy(
+                    sampleRateMode = SampleRateMode.FIXED,
+                    sampleRate = coerced,
+                ),
+            )
         }
     }
 
-    fun updateChannels(channels: Int) {
-        val safe = if (channels == 1) 1 else 2
-        _uiState.update { it.copy(exportSettings = it.exportSettings.copy(channels = safe)) }
+    fun updateSampleRateFollowSource() {
+        _uiState.update { state ->
+            state.copy(
+                exportSettings = state.exportSettings.copy(
+                    sampleRateMode = SampleRateMode.FOLLOW_SOURCE,
+                ),
+            )
+        }
+    }
+
+    fun updateChannelMode(channelMode: ChannelMode) {
+        _uiState.update { state ->
+            state.copy(exportSettings = state.exportSettings.copy(channelMode = channelMode))
+        }
     }
 
     fun updateBitrate(bitrateKbps: Int) {
         _uiState.update { it.copy(exportSettings = it.exportSettings.copy(bitrateKbps = bitrateKbps)) }
+    }
+
+    fun updatePcmBitDepth(bitDepth: Int) {
+        val safe = if (bitDepth == 24) 24 else 16
+        _uiState.update { it.copy(exportSettings = it.exportSettings.copy(pcmBitDepth = safe)) }
     }
 
     fun updateSoftLimiter(enabled: Boolean) {
@@ -297,39 +432,115 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun startConversion() {
+        val lctx = localizedCtx()
         val snapshot = _uiState.value
         val activeTracks = snapshot.activeMixTracks()
         if (snapshot.selectedCount == 0) {
             _uiState.update {
-                it.copy(snackbarMessage = appContext.getString(R.string.error_no_tracks_selected))
+                it.copy(snackbarMessage = lctx.getString(R.string.error_no_tracks_selected))
             }
             return
         }
         if (activeTracks.isEmpty()) {
             _uiState.update {
-                it.copy(snackbarMessage = "所有已勾選的音軌都處於靜音狀態")
+                it.copy(snackbarMessage = lctx.getString(R.string.error_all_muted))
             }
             return
         }
         val settings = snapshot.exportSettings
-        if (!FormatSupport.isFormatSupported(settings.format)) {
+        val selectedFormat = settings.format
+        if (selectedFormat == null) {
             _uiState.update {
-                it.copy(snackbarMessage = appContext.getString(R.string.export_device_unsupported))
+                it.copy(snackbarMessage = lctx.getString(R.string.error_no_format_selected))
+            }
+            return
+        }
+        if (!FormatSupport.isFormatSupported(selectedFormat)) {
+            _uiState.update {
+                it.copy(snackbarMessage = lctx.getString(R.string.export_device_unsupported))
             }
             return
         }
 
+        val prefsSnapshot = userPreferences.value
+        val jobId = UUID.randomUUID().toString()
+        val safeRatePre = FormatSupport.resolveOutputSampleRate(
+            settings.sampleRateMode,
+            settings.sampleRate,
+            activeTracks,
+            selectedFormat,
+        ).resolvedSampleRate
+        val safeChannelsPre = FormatSupport.resolveOutputChannels(
+            settings.channelMode,
+            activeTracks,
+            selectedFormat,
+        ).resolvedChannels
+        val safeBitDepth = if (selectedFormat.supportedBitDepths.contains(settings.pcmBitDepth)) {
+            settings.pcmBitDepth
+        } else {
+            16
+        }
+        val fallbackNamePre = lctx.getString(R.string.default_output_filename)
+        val safeBaseNamePre = FormatSupport.sanitizeFileName(settings.outputFileName, fallback = fallbackNamePre)
+        val mergeModeLabel = if (settings.mergeMode == MergeMode.OVERLAY) {
+            lctx.getString(R.string.merge_mode_overlay)
+        } else {
+            lctx.getString(R.string.merge_mode_concat)
+        }
+        val previewTracksPre = activeTracks.take(3).joinToString("、") { it.displayName }
+        val sourceSummaryPre = if (activeTracks.size > 3) {
+            lctx.getString(R.string.label_more_tracks, previewTracksPre, activeTracks.size)
+        } else {
+            previewTracksPre
+        }
+        val effectiveBitrate = if (selectedFormat.isLossless) {
+            FormatSupport.losslessBitrateKbps(safeRatePre, safeChannelsPre, safeBitDepth)
+        } else {
+            settings.bitrateKbps
+        }
+
+        fun updateActiveJobProgress(stage: ConversionStage, progress: Float, detail: String) {
+            val cp = ConversionProgress(stage = stage, progress = progress, statusDetail = detail)
+            _uiState.update { it.copy(conversionProgress = cp) }
+            _activeJobs.update { list ->
+                list.map { j ->
+                    if (j.id == jobId) j.copy(stage = stage, progress = progress, statusDetail = detail) else j
+                }
+            }
+        }
+
         previewPlayer.stop()
         conversionJob?.cancel()
+        _activeJobs.update {
+            listOf(
+                ActiveConversionJob(
+                    id = jobId,
+                    fileName = "$safeBaseNamePre.${selectedFormat.extension}",
+                    formatName = selectedFormat.shortLabel,
+                    sampleRate = safeRatePre,
+                    channels = safeChannelsPre,
+                    bitrateKbps = effectiveBitrate,
+                    mergeMode = mergeModeLabel,
+                    trackCount = activeTracks.size,
+                    sourceSummary = sourceSummaryPre,
+                    stage = ConversionStage.DECODING,
+                    progress = 0f,
+                    statusDetail = "1/${activeTracks.size}",
+                ),
+            ) + it
+        }
         conversionJob = viewModelScope.launch {
             val tempFiles = mutableListOf<File>()
             var outputFile: File? = null
+            var folderSaveFailed = false
             try {
-                val safeRate = FormatSupport.coerceSampleRate(settings.format, settings.sampleRate)
-                val safeChannels = if (settings.channels == 1) 1 else 2
-                val safeBaseName = FormatSupport.sanitizeFileName(settings.outputFileName)
-                val targetFile = uniqueOutputFile(safeBaseName, settings.format.extension)
+                val safeRate = safeRatePre
+                val safeChannels = safeChannelsPre
+                val targetFile = uniqueOutputFile(safeBaseNamePre, selectedFormat.extension)
                 outputFile = targetFile
+                _activeJobs.update { list ->
+                    list.map { j -> if (j.id == jobId) j.copy(fileName = targetFile.name) else j }
+                }
 
                 val resultRecord = withContext(Dispatchers.IO) {
                     val decodedSources = mutableListOf<MultiTrackMixer.TrackPcmSource>()
@@ -339,30 +550,22 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
                     activeTracks.forEachIndexed { idx, track ->
                         val pcmFile = File(workDir, "dec_${UUID.randomUUID()}.pcm")
                         tempFiles.add(pcmFile)
-                        _uiState.update {
-                            it.copy(
-                                conversionProgress = ConversionProgress(
-                                    stage = ConversionStage.DECODING,
-                                    progress = idx.toFloat() / totalTracks,
-                                    statusDetail = "${idx + 1}/$totalTracks · ${track.displayName}",
-                                ),
-                            )
-                        }
+                        updateActiveJobProgress(
+                            stage = ConversionStage.DECODING,
+                            progress = idx.toFloat() / totalTracks,
+                            detail = "${idx + 1}/$totalTracks · ${track.displayName}",
+                        )
                         val info = AudioDecoder.decodeTrackToPcm(
                             track = track,
                             outputPcmFile = pcmFile,
                             targetSampleRate = safeRate,
                             targetChannels = safeChannels,
                             onProgress = { p ->
-                                _uiState.update {
-                                    it.copy(
-                                        conversionProgress = ConversionProgress(
-                                            stage = ConversionStage.DECODING,
-                                            progress = (idx + p) / totalTracks,
-                                            statusDetail = "${idx + 1}/$totalTracks · ${track.displayName}",
-                                        ),
-                                    )
-                                }
+                                updateActiveJobProgress(
+                                    stage = ConversionStage.DECODING,
+                                    progress = (idx + p) / totalTracks,
+                                    detail = "${idx + 1}/$totalTracks · ${track.displayName}",
+                                )
                             },
                         )
                         if (info.frameCount > 0L) {
@@ -377,25 +580,21 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
                     }
 
                     if (decodedSources.isEmpty()) {
-                        throw IllegalStateException("解碼結果為空，請檢查來源音訊是否損壞")
+                        throw IllegalStateException(lctx.getString(R.string.error_decode_empty))
                     }
 
                     // Stage 2: Mix & master
                     val mixedPcm = File(workDir, "mix_${UUID.randomUUID()}.pcm")
                     tempFiles.add(mixedPcm)
-                    _uiState.update {
-                        it.copy(
-                            conversionProgress = ConversionProgress(
-                                stage = ConversionStage.MIXING,
-                                progress = 0f,
-                                statusDetail = if (settings.mergeMode == MergeMode.OVERLAY) {
-                                    "混音疊加 ${decodedSources.size} 條軌道"
-                                } else {
-                                    "依序串接 ${decodedSources.size} 條軌道"
-                                },
-                            ),
-                        )
-                    }
+                    updateActiveJobProgress(
+                        stage = ConversionStage.MIXING,
+                        progress = 0f,
+                        detail = if (settings.mergeMode == MergeMode.OVERLAY) {
+                            lctx.getString(R.string.status_mixing_overlay, decodedSources.size)
+                        } else {
+                            lctx.getString(R.string.status_mixing_concat, decodedSources.size)
+                        },
+                    )
                     val mixResult = MultiTrackMixer.mix(
                         sources = decodedSources,
                         outputPcmFile = mixedPcm,
@@ -405,97 +604,141 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
                         enableSoftLimiter = settings.enableSoftLimiter,
                         enableNormalize = settings.enableNormalize,
                         onProgress = { p ->
-                            _uiState.update {
-                                it.copy(
-                                    conversionProgress = ConversionProgress(
-                                        stage = ConversionStage.MIXING,
-                                        progress = p,
-                                        statusDetail = "${decodedSources.size} 軌浮點混音處理中",
-                                    ),
-                                )
-                            }
+                            updateActiveJobProgress(
+                                stage = ConversionStage.MIXING,
+                                progress = p,
+                                detail = lctx.getString(R.string.status_mixing_float, decodedSources.size),
+                            )
                         },
                     )
 
                     if (mixResult.totalFrames <= 0L) {
-                        throw IllegalStateException("混音輸出沒有任何有效取樣資料")
+                        throw IllegalStateException(lctx.getString(R.string.error_mix_empty))
                     }
 
                     // Stage 3: Encode to selected format
-                    _uiState.update {
-                        it.copy(
-                            conversionProgress = ConversionProgress(
-                                stage = ConversionStage.ENCODING,
-                                progress = 0f,
-                                statusDetail = "${settings.format.displayName} · ${FormatSupport.formatSampleRate(safeRate)}",
-                            ),
-                        )
+                    val encodeDetail = if (selectedFormat.supportedBitDepths.isNotEmpty()) {
+                        "${selectedFormat.displayName} · ${FormatSupport.formatSampleRate(safeRate)} · ${safeBitDepth}-bit"
+                    } else {
+                        "${selectedFormat.displayName} · ${FormatSupport.formatSampleRate(safeRate)}"
                     }
+                    updateActiveJobProgress(
+                        stage = ConversionStage.ENCODING,
+                        progress = 0f,
+                        detail = encodeDetail,
+                    )
                     AudioEncoder.encode(
                         pcmFile = mixResult.mixedPcmFile,
                         outputFile = targetFile,
-                        format = settings.format,
+                        format = selectedFormat,
                         sampleRate = safeRate,
                         channels = safeChannels,
-                        bitrateKbps = if (settings.format.isLossless) 0 else settings.bitrateKbps,
+                        bitrateKbps = if (selectedFormat.isLossless) 0 else settings.bitrateKbps,
+                        pcmBitDepth = safeBitDepth,
                         onProgress = { p ->
-                            _uiState.update {
-                                it.copy(
-                                    conversionProgress = ConversionProgress(
-                                        stage = ConversionStage.ENCODING,
-                                        progress = p,
-                                        statusDetail = "${settings.format.displayName} · ${FormatSupport.formatSampleRate(safeRate)}",
-                                    ),
-                                )
-                            }
+                            updateActiveJobProgress(
+                                stage = ConversionStage.ENCODING,
+                                progress = p,
+                                detail = encodeDetail,
+                            )
                         },
                     )
 
-                    val sourceSummary = activeTracks.take(3).joinToString("、") { it.displayName } +
-                        if (activeTracks.size > 3) " 等 ${activeTracks.size} 軌" else ""
+                    // Stage 4: Auto-copy to unified output folder if configured
+                    var savedFolderName: String? = null
+                    var savedDocUri: String? = null
+                    val folderUriStr = prefsSnapshot.outputFolderUri
+                    if (!folderUriStr.isNullOrBlank()) {
+                        val copyRes = OutputFolderWriter.copyFileIntoFolder(
+                            context = appContext,
+                            treeUri = Uri.parse(folderUriStr),
+                            sourceFile = targetFile,
+                            desiredFileName = targetFile.name,
+                            mimeType = selectedFormat.mimeType,
+                        )
+                        if (copyRes != null) {
+                            savedFolderName = prefsSnapshot.outputFolderName
+                            savedDocUri = copyRes.documentUri.toString()
+                        } else {
+                            folderSaveFailed = true
+                        }
+                    }
+
                     val entity = ConvertedRecordEntity(
                         fileName = targetFile.name,
-                        formatName = settings.format.shortLabel,
-                        extension = settings.format.extension,
-                        mimeType = settings.format.mimeType,
+                        formatName = selectedFormat.shortLabel,
+                        extension = selectedFormat.extension,
+                        mimeType = selectedFormat.mimeType,
                         filePath = targetFile.absolutePath,
                         fileSizeBytes = targetFile.length(),
                         durationMs = mixResult.durationMs,
                         sampleRate = safeRate,
                         channels = safeChannels,
-                        bitrateKbps = if (settings.format.isLossless) 0 else settings.bitrateKbps,
-                        mergeMode = if (settings.mergeMode == MergeMode.OVERLAY) {
-                            appContext.getString(R.string.merge_mode_overlay)
-                        } else {
-                            appContext.getString(R.string.merge_mode_concat)
-                        },
+                        bitrateKbps = if (selectedFormat.isLossless) 0 else settings.bitrateKbps,
+                        mergeMode = mergeModeLabel,
                         trackCount = activeTracks.size,
-                        sourceSummary = sourceSummary,
+                        sourceSummary = sourceSummaryPre,
                         createdAtMillis = System.currentTimeMillis(),
+                        savedFolderName = savedFolderName,
+                        savedDocumentUri = savedDocUri,
+                        status = ConversionStatus.COMPLETED.name,
                     )
                     repository.insert(entity)
                 }
 
+                _activeJobs.update { list -> list.filterNot { it.id == jobId } }
                 _uiState.update {
                     it.copy(
                         conversionProgress = null,
                         conversionResult = resultRecord,
+                        snackbarMessage = if (folderSaveFailed) {
+                            lctx.getString(R.string.toast_folder_save_failed)
+                        } else {
+                            it.snackbarMessage
+                        },
                     )
                 }
             } catch (_: CancellationException) {
                 outputFile?.delete()
+                _activeJobs.update { list -> list.filterNot { it.id == jobId } }
                 _uiState.update {
                     it.copy(
                         conversionProgress = null,
-                        snackbarMessage = "已取消合併轉換",
+                        snackbarMessage = lctx.getString(R.string.toast_conversion_cancelled),
                     )
                 }
             } catch (e: Exception) {
                 outputFile?.delete()
+                val errMsg = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unknown error"
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        repository.insert(
+                            ConvertedRecordEntity(
+                                fileName = outputFile?.name ?: "$safeBaseNamePre.${selectedFormat.extension}",
+                                formatName = selectedFormat.shortLabel,
+                                extension = selectedFormat.extension,
+                                mimeType = selectedFormat.mimeType,
+                                filePath = "",
+                                fileSizeBytes = 0L,
+                                durationMs = 0L,
+                                sampleRate = safeRatePre,
+                                channels = safeChannelsPre,
+                                bitrateKbps = if (selectedFormat.isLossless) 0 else settings.bitrateKbps,
+                                mergeMode = mergeModeLabel,
+                                trackCount = activeTracks.size,
+                                sourceSummary = sourceSummaryPre,
+                                createdAtMillis = System.currentTimeMillis(),
+                                status = ConversionStatus.FAILED.name,
+                                errorMessage = errMsg,
+                            ),
+                        )
+                    }
+                }
+                _activeJobs.update { list -> list.filterNot { it.id == jobId } }
                 _uiState.update {
                     it.copy(
                         conversionProgress = null,
-                        snackbarMessage = "轉換失敗：${e.localizedMessage ?: "未知錯誤"}",
+                        snackbarMessage = lctx.getString(R.string.error_conversion_failed, errMsg),
                     )
                 }
             } finally {
@@ -507,6 +750,7 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
     fun cancelConversion() {
         conversionJob?.cancel()
         conversionJob = null
+        _activeJobs.value = emptyList()
     }
 
     fun dismissConversionResult() {
@@ -536,6 +780,7 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveRecordToUri(record: ConvertedRecordEntity, destinationUri: Uri) {
         viewModelScope.launch {
+            val lctx = localizedCtx()
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
                     val src = File(record.filePath)
@@ -552,9 +797,9 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update {
                 it.copy(
                     snackbarMessage = if (ok) {
-                        appContext.getString(R.string.toast_saved_success)
+                        lctx.getString(R.string.toast_saved_success)
                     } else {
-                        appContext.getString(R.string.toast_save_failed)
+                        lctx.getString(R.string.toast_save_failed)
                     },
                 )
             }
@@ -571,7 +816,7 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
                 repository.deleteById(record.id)
             }
             _uiState.update {
-                it.copy(snackbarMessage = appContext.getString(R.string.toast_deleted))
+                it.copy(snackbarMessage = localizedCtx().getString(R.string.toast_deleted))
             }
         }
     }

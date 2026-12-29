@@ -5,6 +5,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.example.R
 import com.example.model.AudioTrackItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -45,7 +46,7 @@ class TrackInspector(private val context: Context) {
                             val trackName = buildString {
                                 append(stream.title ?: fileName.substringBeforeLast('.'))
                                 if (stream.title == null) {
-                                    append(" · 軌道 ${idx + 1}")
+                                    append(" · ${context.getString(R.string.label_track_index, idx + 1)}")
                                 }
                                 if (!stream.language.isNullOrBlank()) {
                                     append(" (${stream.language})")
@@ -113,8 +114,52 @@ class TrackInspector(private val context: Context) {
                 }
             }
 
+            // 1b. Convert AIFF / AIFC (uncompressed PCM) to standard WAV for universal Android decoding
+            if (AiffConverter.isAiffFile(localCopy)) {
+                val convertedWav = File(workDir, "aiff_${UUID.randomUUID()}.wav")
+                if (AiffConverter.convertToWav(localCopy, convertedWav)) {
+                    localCopy.delete()
+                    val wavTarget = convertedWav
+                    val extractor = MediaExtractor()
+                    try {
+                        extractor.setDataSource(wavTarget.absolutePath)
+                        if (extractor.trackCount > 0) {
+                            val fmt = extractor.getTrackFormat(0)
+                            val sr = fmt.getIntOrDefault(MediaFormat.KEY_SAMPLE_RATE, 44100)
+                            val ch = fmt.getIntOrDefault(MediaFormat.KEY_CHANNEL_COUNT, 2).coerceIn(1, 16)
+                            val durMs = fmt.getLongOrDefault(MediaFormat.KEY_DURATION, 0L) / 1000L
+                            val kbps = if (durMs > 0L) ((wavTarget.length() * 8L) / durMs).toInt() else 0
+                            return@withContext listOf(
+                                AudioTrackItem(
+                                    id = UUID.randomUUID().toString(),
+                                    sourcePath = wavTarget.absolutePath,
+                                    sourceFileName = fileName,
+                                    containerTrackIndex = 0,
+                                    isDemuxedOgg = false,
+                                    displayName = fileName.substringBeforeLast('.'),
+                                    codecLabel = "AIFF",
+                                    mimeType = "audio/raw",
+                                    sampleRate = sr,
+                                    channelCount = ch,
+                                    durationMs = durMs,
+                                    bitrateKbps = kbps,
+                                    accentIndex = startAccentIndex,
+                                    isLoadingWaveform = true,
+                                ),
+                            )
+                        }
+                    } catch (_: Exception) {
+                        wavTarget.delete()
+                        return@withContext emptyList()
+                    } finally {
+                        extractor.release()
+                    }
+                    wavTarget.delete()
+                }
+            }
+
             // 2. Standard container / single-track inspection via MediaExtractor
-            // Works for WebM, MKV, MKA, MP4, M4A, Opus, Ogg, FLAC, WAV, MP3, AAC, etc.
+            // Works for WebM, MKV, MKA, MP4, M4A, Opus, Ogg, FLAC, WAV, MP3, AAC, 3GP, AMR, etc.
             val extractor = MediaExtractor()
             val tracks = mutableListOf<AudioTrackItem>()
             try {
@@ -141,7 +186,7 @@ class TrackInspector(private val context: Context) {
                     val label = when {
                         !trackTitle.isNullOrBlank() -> trackTitle
                         audioIdx == 0 && countAudioTracks(extractor) == 1 -> baseName
-                        else -> "$baseName · 軌道 ${audioIdx + 1}"
+                        else -> "$baseName · ${context.getString(R.string.label_track_index, audioIdx + 1)}"
                     }
                     val finalLabel = if (!language.isNullOrBlank() && !label.contains(language, ignoreCase = true)) {
                         "$label ($language)"

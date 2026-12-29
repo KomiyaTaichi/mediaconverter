@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.audio.AiffConverter
 import com.example.audio.AudioEncoder
 import com.example.audio.FormatSupport
 import com.example.audio.MultiTrackMixer
@@ -26,94 +27,6 @@ class AudioPipelineTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
-
-    @Test
-    fun inspectRealUploadedOpusFile() {
-        val candidates = listOf(
-            File("/.aistudio/artifacts/brain/16bde2c3-adbe-49ce-952f-866a18b879de/.system_generated/logs/media/step_56_media_0.ogg"),
-            File("../.aistudio/artifacts/brain/16bde2c3-adbe-49ce-952f-866a18b879de/.system_generated/logs/media/step_56_media_0.ogg"),
-        )
-        val file = candidates.firstOrNull { it.exists() }
-        if (file == null) {
-            println("REAL_OPUS_TEST: File not mounted in JVM test path, skipping direct file read.")
-            return
-        }
-        assertTrue("Uploaded file should be valid Ogg container", OggOpusDemuxer.isOggFile(file))
-        val streams = OggOpusDemuxer.inspectStreams(file)
-        println("REAL_OPUS_TEST: size=${file.length()} bytes, streams=${streams.size}")
-        // Also inspect raw OpusHead & OpusTags packets
-        file.inputStream().buffered().use { ins ->
-            var pageIdx = 0
-            while (pageIdx < 5) {
-                val fixed = ByteArray(27)
-                if (ins.read(fixed) != 27) break
-                val segCount = fixed[26].toInt() and 0xFF
-                val segs = ByteArray(segCount)
-                if (ins.read(segs) != segCount) break
-                val bodySize = segs.sumOf { it.toInt() and 0xFF }
-                val body = ByteArray(bodySize)
-                var got = 0
-                while (got < bodySize) {
-                    val r = ins.read(body, got, bodySize - got)
-                    if (r <= 0) break
-                    got += r
-                }
-                if (pageIdx == 0) {
-                    val hex = body.joinToString(" ") { "%02X".format(it) }
-                    println("REAL_OPUS_TEST: OpusHead(${body.size}): $hex")
-                } else if (pageIdx == 1) {
-                    val bb = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN)
-                    var p = 8
-                    val vLen = bb.getInt(p); p += 4
-                    val vendor = String(body, p, vLen.coerceAtMost(body.size - p), Charsets.UTF_8)
-                    p += vLen
-                    val count = if (p + 4 <= body.size) bb.getInt(p) else 0; p += 4
-                    println("REAL_OPUS_TEST: OpusTags vendor='$vendor' count=$count")
-                    for (i in 0 until count.coerceAtMost(40)) {
-                        if (p + 4 > body.size) break
-                        val len = bb.getInt(p); p += 4
-                        if (len < 0 || p + len > body.size) break
-                        println("REAL_OPUS_TEST: tag[$i]=${String(body, p, len, Charsets.UTF_8)}")
-                        p += len
-                    }
-                }
-                pageIdx++
-            }
-        }
-        streams.forEachIndexed { idx, s ->
-            println(
-                "REAL_OPUS_TEST: stream[$idx] serial=${s.serialNumber} ch=${s.channelCount} " +
-                    "inSr=${s.inputSampleRate} preSkip=${s.preSkip} durMs=${s.durationMs} " +
-                    "bytes=${s.byteCount} title=${s.title} artist=${s.artist} lang=${s.language}",
-            )
-        }
-        assertEquals(1, streams.size)
-        assertEquals(12, streams.first().channelCount)
-        assertEquals(255, streams.first().mappingFamily)
-        assertEquals(6, streams.first().streamCount)
-        assertEquals(6, streams.first().coupledCount)
-        assertEquals(listOf("vocal", "drums", "bass", "guitar", "piano", "other"), streams.first().stemLabels)
-
-        // Split the real 12-channel 6-stem Opus file losslessly into 6 standalone stereo .opus files!
-        val outDir = tempFolder.newFolder("stems")
-        val stems = OggOpusDemuxer.splitMultistreamOpus(file, outDir)
-        println("REAL_OPUS_TEST: split stems=${stems.size}")
-        stems.forEachIndexed { idx, stem ->
-            val kbps = if (stem.durationMs > 0) (stem.byteCount * 8L) / stem.durationMs else 0L
-            println(
-                "REAL_OPUS_TEST: stem[$idx] name='${stem.displayName}' ch=${stem.channelCount} " +
-                    "durMs=${stem.durationMs} fileBytes=${stem.file.length()} kbps=$kbps",
-            )
-            assertTrue("Stem $idx should be valid Ogg", OggOpusDemuxer.isOggFile(stem.file))
-            val check = OggOpusDemuxer.inspectStreams(stem.file)
-            assertEquals(1, check.size)
-            assertEquals(0, check[0].mappingFamily)
-            assertEquals(1, check[0].streamCount)
-            assertEquals(2, check[0].channelCount)
-            assertTrue("Stem $idx should have full duration", check[0].durationMs >= 80_000L)
-        }
-        assertEquals(6, stems.size)
-    }
 
     @Test
     fun demuxMultiplexedTwoStreamOggOpus() {
@@ -235,6 +148,249 @@ class AudioPipelineTest {
         assertEquals(44100, FormatSupport.coerceSampleRate(OutputFormat.M4A, 44100))
         assertEquals("mix_a_b", FormatSupport.sanitizeFileName("mix/a:b"))
         assertFalse(FormatSupport.estimateOutputBytes(ExportSettings(OutputFormat.WAV), 10_000L) <= 0L)
+
+        // Follow-source channel resolution
+        val emptyRes = FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.FOLLOW_SOURCE, emptyList())
+        assertEquals(2, emptyRes.resolvedChannels)
+        assertFalse(emptyRes.isDetected)
+
+        val monoTrack = AudioTrackItem(
+            id = "m", sourcePath = "", sourceFileName = "m.opus", containerTrackIndex = 0,
+            displayName = "Mono", codecLabel = "OPUS", mimeType = "audio/opus",
+            sampleRate = 48000, channelCount = 1, durationMs = 1000L, bitrateKbps = 64,
+        )
+        val monoRes = FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.FOLLOW_SOURCE, listOf(monoTrack))
+        assertEquals(1, monoRes.resolvedChannels)
+        assertFalse(monoRes.wasClamped)
+        assertTrue(monoRes.isDetected)
+
+        val sixChTrack = monoTrack.copy(id = "s", channelCount = 6)
+        val clampedRes = FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.FOLLOW_SOURCE, listOf(monoTrack, sixChTrack))
+        assertEquals(2, clampedRes.resolvedChannels)
+        assertEquals(6, clampedRes.sourceMaxChannels)
+        assertTrue(clampedRes.wasClamped)
+
+        assertEquals(1, FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.MONO, listOf(sixChTrack)).resolvedChannels)
+        assertEquals(2, FormatSupport.resolveOutputChannels(com.example.model.ChannelMode.STEREO, listOf(monoTrack)).resolvedChannels)
+
+        // Expanded format constraints (AMR-NB/WB forced mono, fixed rates, WebM/3GP/AAC/AIFF)
+        assertEquals(listOf(8000), FormatSupport.supportedSampleRatesFor(OutputFormat.AMR_NB))
+        assertEquals(listOf(16000), FormatSupport.supportedSampleRatesFor(OutputFormat.AMR_WB))
+        assertEquals(listOf(16000, 24000, 48000), FormatSupport.supportedSampleRatesFor(OutputFormat.WEBM))
+        assertTrue(FormatSupport.supportedSampleRatesFor(OutputFormat.AIFF).contains(8000))
+        assertTrue(FormatSupport.supportedSampleRatesFor(OutputFormat.FLAC).contains(8000))
+        assertTrue(FormatSupport.supportedSampleRatesFor(OutputFormat.WAV).contains(8000))
+
+        val stereoTrack = monoTrack.copy(id = "st", channelCount = 2)
+        val amrNbRes = FormatSupport.resolveOutputChannels(
+            com.example.model.ChannelMode.STEREO,
+            listOf(stereoTrack),
+            OutputFormat.AMR_NB,
+        )
+        assertEquals(1, amrNbRes.resolvedChannels)
+        assertTrue(amrNbRes.wasClamped)
+
+        val amrWbRes = FormatSupport.resolveOutputChannels(
+            com.example.model.ChannelMode.FOLLOW_SOURCE,
+            listOf(stereoTrack),
+            OutputFormat.AMR_WB,
+        )
+        assertEquals(1, amrWbRes.resolvedChannels)
+        assertTrue(amrWbRes.wasClamped)
+    }
+
+    @Test
+    fun aiffEncodeAndConvertBackToWavRoundTrip() = runTest {
+        val sampleRate = 44100
+        val channels = 2
+        val frames = 1000
+        // Verify IEEE 754 80-bit extended float encode/decode round-trip across common rates
+        listOf(8000, 16000, 22050, 24000, 32000, 44100, 48000, 96000).forEach { rate ->
+            val enc = AiffConverter.encodeExtended80(rate)
+            val dec = AiffConverter.decodeExtended80(enc)
+            assertEquals(rate.toDouble(), dec, 0.001)
+        }
+
+        val pcmIn = writeSinePcm(tempFolder.newFile("aiff_src.pcm"), sampleRate, channels, frames, 523.25, 0.5)
+        val aiffFile = tempFolder.newFile("roundtrip.aiff")
+        AudioEncoder.encode(pcmIn, aiffFile, OutputFormat.AIFF, sampleRate, channels, 0)
+
+        assertTrue("Encoded file should be detected as AIFF", AiffConverter.isAiffFile(aiffFile))
+        val aiffBytes = aiffFile.readBytes()
+        assertEquals("FORM", String(aiffBytes, 0, 4))
+        assertEquals("AIFF", String(aiffBytes, 8, 4))
+        assertEquals("COMM", String(aiffBytes, 12, 4))
+        assertEquals("SSND", String(aiffBytes, 38, 4))
+
+        val wavOut = tempFolder.newFile("roundtrip.wav")
+        assertTrue("AIFF -> WAV conversion should succeed", AiffConverter.convertToWav(aiffFile, wavOut))
+        val wavBytes = wavOut.readBytes()
+        assertEquals("RIFF", String(wavBytes, 0, 4))
+        assertEquals("WAVE", String(wavBytes, 8, 4))
+        val wavHeader = ByteBuffer.wrap(wavBytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(channels, wavHeader.getShort(22).toInt())
+        assertEquals(sampleRate, wavHeader.getInt(24))
+        assertEquals(16, wavHeader.getShort(34).toInt())
+
+        val origPcm = pcmIn.readBytes()
+        val roundTripPcm = wavBytes.copyOfRange(44, wavBytes.size)
+        assertEquals(origPcm.size, roundTripPcm.size)
+        assertTrue("Decoded PCM samples must match original PCM", origPcm.contentEquals(roundTripPcm))
+    }
+
+    @Test
+    fun flac8kHzFrameHeaderUsesCorrectSampleRateCode() = runTest {
+        val pcm8k = writeSinePcm(tempFolder.newFile("src_8k.pcm"), 8000, 1, 800, 440.0, 0.4)
+        val flacFile = tempFolder.newFile("out_8k.flac")
+        AudioEncoder.encode(pcm8k, flacFile, OutputFormat.FLAC, 8000, 1, 0)
+        val flacBytes = flacFile.readBytes()
+        assertEquals("fLaC", String(flacBytes, 0, 4))
+        // Frame starts after 42-byte header (4 fLaC + 4 block hdr + 34 STREAMINFO)
+        assertEquals(0xFF.toByte(), flacBytes[42])
+        assertEquals(0xF8.toByte(), flacBytes[43])
+        // 8 kHz sample rate code in FLAC spec is 0x04
+        assertEquals(0x04, flacBytes[44].toInt() and 0x0F)
+    }
+
+    @Test
+    fun followSourceSampleRateAndHighResEstimates() {
+        val baseTrack = AudioTrackItem(
+            id = "t1", sourcePath = "", sourceFileName = "t1.wav", containerTrackIndex = 0,
+            displayName = "T1", codecLabel = "PCM", mimeType = "audio/raw",
+            sampleRate = 44100, channelCount = 2, durationMs = 10_000L, bitrateKbps = 0,
+        )
+
+        // Empty track list falls back cleanly
+        val emptyRes = FormatSupport.resolveOutputSampleRate(
+            com.example.model.SampleRateMode.FOLLOW_SOURCE, 48000, emptyList(), OutputFormat.WAV,
+        )
+        assertEquals(48000, emptyRes.resolvedSampleRate)
+        assertFalse(emptyRes.isDetected)
+
+        // Exact match 44100 in M4A
+        val m4a44 = FormatSupport.resolveOutputSampleRate(
+            com.example.model.SampleRateMode.FOLLOW_SOURCE, 48000, listOf(baseTrack), OutputFormat.M4A,
+        )
+        assertEquals(44100, m4a44.resolvedSampleRate)
+        assertTrue(m4a44.isDetected)
+        assertFalse(m4a44.wasAdjusted)
+
+        // 44100 -> 48000 in OPUS
+        val opusCoerced = FormatSupport.resolveOutputSampleRate(
+            com.example.model.SampleRateMode.FOLLOW_SOURCE, 48000, listOf(baseTrack), OutputFormat.OPUS,
+        )
+        assertEquals(48000, opusCoerced.resolvedSampleRate)
+        assertTrue(opusCoerced.wasAdjusted)
+
+        // AMR-NB (8 kHz) & AMR-WB (16 kHz)
+        val t48k = baseTrack.copy(sampleRate = 48000)
+        val amrNb = FormatSupport.resolveOutputSampleRate(
+            com.example.model.SampleRateMode.FOLLOW_SOURCE, 48000, listOf(t48k), OutputFormat.AMR_NB,
+        )
+        assertEquals(8000, amrNb.resolvedSampleRate)
+        assertTrue(amrNb.wasAdjusted)
+
+        val amrWb = FormatSupport.resolveOutputSampleRate(
+            com.example.model.SampleRateMode.FOLLOW_SOURCE, 48000, listOf(t48k), OutputFormat.AMR_WB,
+        )
+        assertEquals(16000, amrWb.resolvedSampleRate)
+        assertTrue(amrWb.wasAdjusted)
+
+        // High-res 96 kHz in M4A and 192 kHz in WAV/FLAC/AIFF
+        val t96k = baseTrack.copy(sampleRate = 96000)
+        val m4a96 = FormatSupport.resolveOutputSampleRate(
+            com.example.model.SampleRateMode.FOLLOW_SOURCE, 48000, listOf(t96k), OutputFormat.M4A,
+        )
+        assertEquals(96000, m4a96.resolvedSampleRate)
+        assertFalse(m4a96.wasAdjusted)
+
+        val t192k = baseTrack.copy(sampleRate = 192000)
+        listOf(OutputFormat.WAV, OutputFormat.FLAC, OutputFormat.AIFF).forEach { fmt ->
+            val res192 = FormatSupport.resolveOutputSampleRate(
+                com.example.model.SampleRateMode.FOLLOW_SOURCE, 48000, listOf(t192k), fmt,
+            )
+            assertEquals(192000, res192.resolvedSampleRate)
+            assertFalse(res192.wasAdjusted)
+        }
+
+        // Fixed mode overrides source sample rate
+        val fixedRes = FormatSupport.resolveOutputSampleRate(
+            com.example.model.SampleRateMode.FIXED, 96000, listOf(t48k), OutputFormat.WAV,
+        )
+        assertEquals(96000, fixedRes.resolvedSampleRate)
+        assertFalse(fixedRes.wasAdjusted)
+
+        // Null format estimates 0 bytes; 24-bit scales uncompressed estimate
+        assertEquals(0L, FormatSupport.estimateOutputBytes(ExportSettings(format = null), 10_000L))
+        assertEquals(9216, FormatSupport.losslessBitrateKbps(192000, 2, 24))
+        val wav16 = FormatSupport.estimateOutputBytes(
+            ExportSettings(format = OutputFormat.WAV, pcmBitDepth = 16), 10_000L, resolvedSampleRate = 192000,
+        )
+        val wav24 = FormatSupport.estimateOutputBytes(
+            ExportSettings(format = OutputFormat.WAV, pcmBitDepth = 24), 10_000L, resolvedSampleRate = 192000,
+        )
+        assertTrue("24-bit WAV estimate should exceed 16-bit WAV estimate", wav24 > wav16)
+    }
+
+    @Test
+    fun highRes192kHz24BitWavAiffFlacAndExtendedFlacSampleRates() = runTest {
+        val channels = 2
+        val frames = 1024
+        val pcm192 = writeSinePcm(tempFolder.newFile("src_192k.pcm"), 192000, channels, frames, 1000.0, 0.5)
+
+        // 192 kHz 24-bit WAV
+        val wav24 = tempFolder.newFile("out_192k_24.wav")
+        AudioEncoder.encode(pcm192, wav24, OutputFormat.WAV, 192000, channels, 0, pcmBitDepth = 24)
+        val wavBytes = wav24.readBytes()
+        val wavHdr = ByteBuffer.wrap(wavBytes, 0, 44).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals("RIFF", String(wavBytes, 0, 4))
+        assertEquals(192000, wavHdr.getInt(24))
+        assertEquals(24, wavHdr.getShort(34).toInt())
+        assertEquals(44L + frames.toLong() * channels * 3L, wavBytes.size.toLong())
+
+        // 192 kHz 24-bit AIFF
+        val aiff24 = tempFolder.newFile("out_192k_24.aiff")
+        AudioEncoder.encode(pcm192, aiff24, OutputFormat.AIFF, 192000, channels, 0, pcmBitDepth = 24)
+        val aiffBytes = aiff24.readBytes()
+        val aiffHdr = ByteBuffer.wrap(aiffBytes).order(ByteOrder.BIG_ENDIAN)
+        assertEquals("FORM", String(aiffBytes, 0, 4))
+        assertEquals("AIFF", String(aiffBytes, 8, 4))
+        assertEquals("COMM", String(aiffBytes, 12, 4))
+        assertEquals(24, aiffHdr.getShort(26).toInt())
+        val aiffRate = AiffConverter.decodeExtended80(aiffBytes.copyOfRange(28, 38))
+        assertEquals(192000.0, aiffRate, 0.001)
+
+        // 192 kHz 24-bit FLAC (srCode = 0x0C, bpsCode = 0x06)
+        val flac24 = tempFolder.newFile("out_192k_24.flac")
+        AudioEncoder.encode(pcm192, flac24, OutputFormat.FLAC, 192000, channels, 0, pcmBitDepth = 24)
+        val flacBytes = flac24.readBytes()
+        assertEquals("fLaC", String(flacBytes, 0, 4))
+        assertEquals(0xFF.toByte(), flacBytes[42])
+        assertEquals(0xF8.toByte(), flacBytes[43])
+        assertEquals(0x0C, flacBytes[44].toInt() and 0x0F)
+        // bps code is bits 3..1 of byte 45
+        assertEquals(0x06, (flacBytes[45].toInt() and 0x0E) ushr 1)
+        // Verify STREAMINFO sample rate (20 bits starting at byte 18) & bps (5 bits)
+        val siRate = ((flacBytes[18].toInt() and 0xFF) shl 12) or
+            ((flacBytes[19].toInt() and 0xFF) shl 4) or
+            ((flacBytes[20].toInt() and 0xF0) ushr 4)
+        assertEquals(192000, siRate)
+        val siBpsMinus1 = ((flacBytes[20].toInt() and 0x01) shl 4) or ((flacBytes[21].toInt() and 0xF0) ushr 4)
+        assertEquals(24, siBpsMinus1 + 1)
+
+        // 88.2 kHz and 176.4 kHz FLAC (uncommon srCode = 0x0E)
+        listOf(88200, 176400).forEach { rate ->
+            val src = writeSinePcm(tempFolder.newFile("src_$rate.pcm"), rate, 1, 512, 440.0, 0.3)
+            val outFlac = tempFolder.newFile("out_$rate.flac")
+            AudioEncoder.encode(src, outFlac, OutputFormat.FLAC, rate, 1, 0, pcmBitDepth = 16)
+            val bytes = outFlac.readBytes()
+            assertEquals("fLaC", String(bytes, 0, 4))
+            assertEquals("Expected srCode 0x0E for $rate Hz", 0x0E, bytes[44].toInt() and 0x0F)
+            val streamInfoRate = ((bytes[18].toInt() and 0xFF) shl 12) or
+                ((bytes[19].toInt() and 0xFF) shl 4) or
+                ((bytes[20].toInt() and 0xF0) ushr 4)
+            assertEquals(rate, streamInfoRate)
+        }
     }
 
     private fun writeSinePcm(

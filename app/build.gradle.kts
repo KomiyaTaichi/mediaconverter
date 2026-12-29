@@ -1,4 +1,8 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 plugins {
   alias(libs.plugins.android.application)
@@ -12,14 +16,41 @@ android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
+  val majorVersion = 1
+  val minorVersion = 0
+  val buildDate = (project.findProperty("buildDate") as String?)
+    ?.takeIf { it.matches(Regex("\\d{8}")) }
+    ?: System.getenv("BUILD_DATE")?.takeIf { it.matches(Regex("\\d{8}")) }
+    ?: SimpleDateFormat("yyyyMMdd", Locale.US).apply {
+      timeZone = TimeZone.getTimeZone("Asia/Taipei")
+    }.format(Date())
+  val buildNumber = (project.findProperty("buildNumber") as String?)?.toIntOrNull()
+    ?: System.getenv("BUILD_NUMBER")?.toIntOrNull()
+    ?: 1
+
   defaultConfig {
     applicationId = "com.komiya.mediaconverter"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = buildNumber.coerceAtLeast(1)
+    versionName = "$majorVersion.$minorVersion.$buildDate"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+
+  // Optional per-ABI split APKs for CI release builds (-PenableAbiSplits=true)
+  // Keeps versionCode = buildNumber and versionName = major.minor.YYYYMMDD unchanged.
+  val enableAbiSplits =
+    (project.findProperty("enableAbiSplits") as String?)?.toBooleanStrictOrNull() ?: false
+  if (enableAbiSplits) {
+    splits {
+      abi {
+        isEnable = true
+        reset()
+        include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
+        isUniversalApk = true
+      }
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -43,7 +74,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -64,9 +96,23 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  packaging {
+    resources {
+      excludes += listOf(
+        "META-INF/{AL2.0,LGPL2.1}",
+        "META-INF/*.version",
+        "META-INF/LICENSE*",
+        "META-INF/NOTICE*",
+        "DebugProbesKt.bin",
+      )
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+  androidResources {
+    localeFilters += listOf("zh-rTW", "zh-rCN", "en", "ja")
   }
 }
 
@@ -98,7 +144,7 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
-  // implementation(libs.androidx.datastore.preferences)
+  implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -1,0 +1,179 @@
+<resources>
+    <string name="app_name">メディア変換</string>
+    <string name="app_subtitle">マルチトラック音声結合・変換ツール</string>
+
+    <!-- Navigation -->
+    <string name="nav_mixer">トラック</string>
+    <string name="nav_export">出力設定</string>
+    <string name="nav_history">タスク</string>
+    <string name="nav_settings">設定</string>
+
+    <!-- Actions -->
+    <string name="action_import_container">コンテナを読み込む</string>
+    <string name="action_import_multiple">複数ファイルを追加</string>
+    <string name="action_add_tracks">トラック追加</string>
+    <string name="action_convert_merge">結合して変換</string>
+    <string name="action_cancel">キャンセル</string>
+    <string name="action_close">閉じる</string>
+    <string name="action_confirm">OK</string>
+    <string name="action_save_to_device">端末に保存</string>
+    <string name="action_share">共有</string>
+    <string name="action_delete">削除</string>
+    <string name="action_select_all">すべて選択</string>
+    <string name="action_clear_selection">選択解除</string>
+    <string name="action_clear_tracks">全消去</string>
+    <string name="action_rename">名前変更</string>
+    <string name="action_move_up">上へ移動</string>
+    <string name="action_move_down">下へ移動</string>
+    <string name="action_play">再生</string>
+    <string name="action_pause">一時停止</string>
+    <string name="action_stop">停止</string>
+    <string name="action_mute">ミュート</string>
+    <string name="action_solo">ソロ</string>
+    <string name="action_open_history">タスクを開く</string>
+    <string name="action_reset_track">リセット</string>
+    <string name="action_choose_folder">フォルダ選択</string>
+    <string name="action_change_folder">変更</string>
+    <string name="action_clear_folder">クリア</string>
+
+    <!-- Empty states -->
+    <string name="empty_mixer_title">音声を読み込んでミキシング開始</string>
+    <string name="empty_mixer_desc">.opus / .ogg / .webm / .mkv / .mka / .m4a / .mp4 / .aac / .mp3 / .flac / .wav / .aiff / .3gp / .amr とマルチステム Opus に対応。</string>
+    <string name="empty_mixer_formats_hint">出力：M4A · AAC · WAV · FLAC · AIFF · OPUS · OGG · WEBM · 3GP · AMR</string>
+    <string name="empty_history_title">完了したタスクはありません</string>
+    <string name="empty_history_desc">変換した音声ファイルはここに保存され、試聴・共有・端末へのエクスポートが可能です。</string>
+
+    <!-- Merge modes -->
+    <string name="merge_mode_overlay">重ね合わせ</string>
+    <string name="merge_mode_concat">順次連結</string>
+
+    <!-- Track settings -->
+    <string name="track_gain">音量ゲイン</string>
+    <string name="track_pan">パン（定位）</string>
+    <string name="track_offset">開始オフセット</string>
+    <string name="track_rename_title">トラック名を変更</string>
+    <string name="track_rename_label">トラック名</string>
+    <string name="track_pan_left">左 %1$d%%</string>
+    <string name="track_pan_right">右 %1$d%%</string>
+    <string name="track_pan_center">中央</string>
+    <string name="track_selected_summary">%1$d / %2$d 選択中</string>
+    <string name="label_container_file">コンテナ</string>
+    <string name="label_multi_tracks">複数選択</string>
+    <string name="label_track_index">トラック %1$d</string>
+    <string name="label_selected_folder">選択済みフォルダ</string>
+
+    <!-- Format hints -->
+    <string name="format_hint_m4a">互換性が高く、軽量でバランスの良い音質</string>
+    <string name="format_hint_aac">標準 ADTS 生ストリーム、幅広いプレイヤー対応</string>
+    <string name="format_hint_wav">非圧縮ロスレス PCM、編集用途に最適</string>
+    <string name="format_hint_flac">可逆圧縮で元の音質をそのまま保持</string>
+    <string name="format_hint_aiff">非圧縮ロスレス、macOS や DAW に最適</string>
+    <string name="format_hint_opus">低ビットレートで高音質、配信・音声向け</string>
+    <string name="format_hint_ogg">標準 Ogg コンテナ格納の Opus 音声</string>
+    <string name="format_hint_webm">WebM コンテナの Opus、Web 再生・共有向け</string>
+    <string name="format_hint_3gp">軽量 3GPP コンテナの AAC 音声</string>
+    <string name="format_hint_amr_wb">広帯域音声コーデック（16 kHz モノラル）、超軽量</string>
+    <string name="format_hint_amr_nb">狭帯域通話音声（8 kHz モノラル）、最小サイズ</string>
+
+    <!-- Export settings -->
+    <string name="export_format_title">出力フォーマット</string>
+    <string name="export_import_first_title">先に入力ファイルを選択してください</string>
+    <string name="export_import_first_desc">音声ファイルまたはコンテナを読み込むと、選択可能な出力形式と対応する設定が表示されます。</string>
+    <string name="export_sample_rate_title">サンプリングレート</string>
+    <string name="export_sample_rate_follow_source">元ファイルに合わせる</string>
+    <string name="export_sample_rate_follow_pending">元ファイルのレートを使用（読み込み後に自動判定）</string>
+    <string name="export_sample_rate_follow_resolved">適用中：%1$s</string>
+    <string name="export_sample_rate_follow_adjusted">元 %1$s は形式非対応のため %2$s に自動調整</string>
+    <string name="export_select_format_prompt">上で出力形式を選択すると、対応するサンプリングレート・チャンネル・音質設定が表示されます。</string>
+    <string name="action_choose_format">形式を選択</string>
+    <string name="error_no_format_selected">先に出力形式を選択してください</string>
+    <string name="export_channels_title">チャンネル設定</string>
+    <string name="export_bitrate_title">ターゲットビットレート</string>
+    <string name="export_bit_depth_title">ビット深度 / ロスレスレート</string>
+    <string name="export_lossless_bitrate_hint">ロスレス相当：約 %1$,d kbps（%2$s · %3$d-bit）</string>
+    <string name="export_channel_follow_source">元ファイルに合わせる</string>
+    <string name="export_channel_stereo">ステレオ (2ch)</string>
+    <string name="export_channel_mono">モノラル (1ch)</string>
+    <string name="export_channel_follow_pending">元ファイルに合わせる（読み込み後に自動判定）</string>
+    <string name="export_channel_follow_resolved">適用中：%1$s（%2$dch）</string>
+    <string name="export_channel_follow_clamped">元 %1$dch・出力形式上限 %2$dch のため自動ダウンミックス</string>
+    <string name="export_limiter_title">ソフトリミッター</string>
+    <string name="export_limiter_desc">複数トラックの加算時に音割れ・クリッピングを抑制します</string>
+    <string name="export_normalize_title">自動ノーマライズ</string>
+    <string name="export_normalize_desc">ピークを -0.5 dBFS に揃え、音量を安定させます</string>
+    <string name="export_filename_title">出力ファイル名</string>
+    <string name="export_filename_label">ファイル名（拡張子なし）</string>
+    <string name="export_estimated_size">推定ファイルサイズ</string>
+    <string name="export_device_unsupported">この端末の OS では非対応です</string>
+    <string name="export_lossless_badge">ロスレス</string>
+    <string name="export_lossy_badge">圧縮</string>
+    <string name="export_output_preview">出力プレビュー</string>
+    <string name="label_estimated_prefix">推定 %1$s</string>
+    <string name="label_no_tracks_yet">トラック未読み込み</string>
+    <string name="label_mono_short">モノラル</string>
+    <string name="label_stereo_short">ステレオ</string>
+    <string name="label_lossless_short">ロスレス</string>
+    <string name="default_output_filename">メディア変換_出力</string>
+    <string name="default_merge_suffix">結合</string>
+
+    <!-- Unified output folder -->
+    <string name="export_folder_title">統一出力フォルダ</string>
+    <string name="export_folder_unset">未設定（アプリ内タスクのみに保存）</string>
+    <string name="export_folder_hint">変換完了時に毎回このフォルダへ自動でコピー保存します。</string>
+    <string name="badge_saved_to_folder">自動保存済み</string>
+    <string name="history_saved_folder_prefix">保存先：%1$s</string>
+
+    <!-- Settings & Language -->
+    <string name="settings_title">設定</string>
+    <string name="settings_about_title">アプリ情報</string>
+    <string name="settings_version_label">バージョン %1$s (Build %2$d)</string>
+    <string name="settings_language_title">表示言語</string>
+    <string name="settings_language_system">システムに従う</string>
+    <string name="settings_language_desc">アプリ内の表示言語をすぐに切り替えます</string>
+
+    <!-- History -->
+    <string name="label_count_suffix">%1$d 件</string>
+    <string name="label_tracks_merged">%1$d トラック結合：%2$s</string>
+    <string name="label_more_tracks">%1$s 他 %2$d 件</string>
+    <string name="history_tab_in_progress">進行中</string>
+    <string name="history_tab_completed">変換完了</string>
+    <string name="history_tab_failed">変換失敗</string>
+    <string name="history_status_in_progress">処理中</string>
+    <string name="history_status_failed">失敗</string>
+    <string name="history_failed_reason">エラー内容：%1$s</string>
+    <string name="history_empty_in_progress_title">進行中の変換はありません</string>
+    <string name="history_empty_in_progress_desc">変換を開始すると、ここで進捗確認やキャンセルができます。</string>
+    <string name="history_empty_failed_title">失敗したタスクはありません</string>
+    <string name="history_empty_failed_desc">エラーで失敗した変換はここに記録されます。</string>
+
+    <!-- Progress & dialogs -->
+    <string name="converting_title">結合・変換中…</string>
+    <string name="converting_stage_decode">デコード・リサンプリング中</string>
+    <string name="converting_stage_mix">ミキシング・音量処理中</string>
+    <string name="converting_stage_encode">出力ファイルをエンコード中</string>
+    <string name="status_mixing_overlay">%1$d トラックを重ね合わせ中</string>
+    <string name="status_mixing_concat">%1$d トラックを順次連結中</string>
+    <string name="status_mixing_float">%1$d トラックを浮動小数点処理中</string>
+    <string name="converting_complete_title">変換完了</string>
+    <string name="converting_complete_desc">%1$d トラックを %2$s に結合しました</string>
+    <string name="importing_tracks">トラック情報を解析中…</string>
+    <string name="error_no_tracks_selected">結合するトラックを1つ以上選択してください</string>
+    <string name="error_all_muted">選択中のトラックがすべてミュートです</string>
+    <string name="error_decode_empty">デコード結果が空です。元ファイルを確認してください</string>
+    <string name="error_mix_empty">ミックス出力に有効な音声データがありません</string>
+    <string name="error_conversion_failed">変換に失敗しました：%1$s</string>
+    <string name="error_no_audio_track">対応する音声トラックが見つかりませんでした</string>
+    <string name="toast_conversion_cancelled">変換をキャンセルしました</string>
+    <string name="toast_saved_success">指定した場所に保存しました</string>
+    <string name="toast_save_failed">保存に失敗しました。再試行してください</string>
+    <string name="toast_folder_set">統一出力フォルダを設定：%1$s</string>
+    <string name="toast_folder_cleared">統一出力フォルダを解除しました</string>
+    <string name="toast_folder_save_failed">出力フォルダへの自動保存に失敗しました（タスクには残っています）</string>
+    <string name="toast_deleted">タスクを削除しました</string>
+    <string name="toast_imported_tracks">%1$d トラックを読み込みました</string>
+    <string name="delete_confirm_title">この変換ファイルを削除しますか？</string>
+    <string name="delete_confirm_desc">タスクとアプリ内ファイル「%1$s」を削除します。</string>
+    <string name="cd_studio_hero">複数の音声波形が1つの信号に統合されるイラスト</string>
+    <string name="cd_expand_track">トラック調整コントロールを開閉</string>
+    <string name="cd_remove_track">トラックを削除</string>
+</resources>
