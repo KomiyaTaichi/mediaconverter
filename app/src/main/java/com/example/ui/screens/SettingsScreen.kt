@@ -34,18 +34,26 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -58,6 +66,9 @@ import com.example.data.AppLanguage
 import com.example.data.ThemeMode
 import com.example.data.UserPreferences
 import com.example.ui.components.FormatBadge
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 const val PROJECT_GITHUB_URL = "https://github.com/KomiyaTaichi/mediaconverter"
 
@@ -71,10 +82,15 @@ fun SettingsScreen(
     onThemeModeChange: (ThemeMode) -> Unit,
     onPureBlackDarkChange: (Boolean) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
+    onDisplayScaleChange: (Float) -> Unit,
     onOpenProjectLink: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val dynamicSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    var sliderScale by remember { mutableFloatStateOf(userPreferences.displayScale) }
+    LaunchedEffect(userPreferences.displayScale) {
+        sliderScale = userPreferences.displayScale
+    }
 
     Column(
         modifier = modifier
@@ -196,6 +212,104 @@ fun SettingsScreen(
                         onCheckedChange = onDynamicColorChange,
                         testTag = "settings_dynamic_color_switch",
                     )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    // Display size scaling (0.5x - 2.0x)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ZoomIn,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_display_scale_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_display_scale_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            FormatBadge(
+                                text = String.format(Locale.US, "%.1f×", sliderScale),
+                                accentColor = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+
+                        Slider(
+                            value = sliderScale,
+                            onValueChange = { raw ->
+                                sliderScale = ((raw * 10f).roundToInt() / 10f)
+                                    .coerceIn(UserPreferences.MIN_DISPLAY_SCALE, UserPreferences.MAX_DISPLAY_SCALE)
+                            },
+                            onValueChangeFinished = {
+                                onDisplayScaleChange(sliderScale)
+                            },
+                            valueRange = UserPreferences.MIN_DISPLAY_SCALE..UserPreferences.MAX_DISPLAY_SCALE,
+                            steps = 14,
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = MaterialTheme.colorScheme.outline,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_display_scale_slider"),
+                        )
+
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val presets = listOf(0.5f, 0.8f, 1.0f, 1.2f, 1.5f, 2.0f)
+                            presets.forEach { preset ->
+                                val isSelected = abs(userPreferences.displayScale - preset) < 0.01f
+                                val presetLabel = String.format(Locale.US, "%.1f×", preset)
+                                FilterChip(
+                                    selected = isSelected,
+                                    onClick = {
+                                        sliderScale = preset
+                                        onDisplayScaleChange(preset)
+                                    },
+                                    label = { Text(presetLabel) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    ),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("display_scale_${(preset * 100).roundToInt()}"),
+                                )
+                            }
+                            if (abs(userPreferences.displayScale - UserPreferences.DEFAULT_DISPLAY_SCALE) >= 0.01f) {
+                                TextButton(
+                                    onClick = {
+                                        sliderScale = UserPreferences.DEFAULT_DISPLAY_SCALE
+                                        onDisplayScaleChange(UserPreferences.DEFAULT_DISPLAY_SCALE)
+                                    },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("display_scale_reset_button"),
+                                ) {
+                                    Text(stringResource(R.string.settings_display_scale_reset))
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

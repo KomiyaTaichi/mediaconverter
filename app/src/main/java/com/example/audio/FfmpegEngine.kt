@@ -26,6 +26,10 @@ object FfmpegEngine {
 
     private val configured = AtomicBoolean(false)
 
+    private val builtinEncoders = setOf(
+        "flac", "aac", "pcm_s16le", "pcm_s24le", "pcm_s16be", "pcm_s24be", "pcm_mulaw",
+    )
+
     @Volatile
     private var availabilityChecked = false
 
@@ -36,7 +40,7 @@ object FfmpegEngine {
     private var capabilitiesChecked = false
 
     @Volatile
-    private var encodersOutput: String = ""
+    private var availableEncoders: Set<String> = emptySet()
 
     @Volatile
     private var hasSoxrResampler: Boolean = false
@@ -46,8 +50,8 @@ object FfmpegEngine {
         synchronized(this) {
             if (availabilityChecked) return availableCache
             availableCache = runCatching {
-                // Triggers native library loading cleanly
-                FFmpegKitConfig.setLogLevel(Level.AV_LOG_ERROR)
+                // Keep warnings visible (INFO is temporarily enabled when probing capabilities)
+                FFmpegKitConfig.setLogLevel(Level.AV_LOG_WARNING)
                 configured.set(true)
                 true
             }.getOrDefault(false)
@@ -56,30 +60,57 @@ object FfmpegEngine {
         }
     }
 
+    private fun readSessionText(session: FFmpegSession): String {
+        val allLogs = runCatching { session.allLogsAsString }.getOrNull()
+        if (!allLogs.isNullOrBlank()) return allLogs
+        val joined = runCatching {
+            session.logs?.joinToString("\n") { it.message.orEmpty() }
+        }.getOrNull()
+        if (!joined.isNullOrBlank()) return joined
+        return runCatching { session.output }.getOrNull().orEmpty()
+    }
+
+    internal fun parseEncoderNames(rawOutput: String): Set<String> {
+        val regex = Regex("""^\s*[AVS][F.][S.][X.][B.][D.]\s+([a-zA-Z0-9_]+)\s+""", RegexOption.MULTILINE)
+        return regex.findAll(rawOutput).map { it.groupValues[1] }.toSet()
+    }
+
     private fun ensureCapabilities() {
         if (capabilitiesChecked || !isAvailable()) return
         synchronized(this) {
             if (capabilitiesChecked) return
-            runCatching {
-                val encSession = FFmpegKit.executeWithArguments(arrayOf("-hide_banner", "-encoders"))
-                if (ReturnCode.isSuccess(encSession.returnCode)) {
-                    encodersOutput = encSession.output.orEmpty()
+            val prevLevel = runCatching { FFmpegKitConfig.getLogLevel() }.getOrDefault(Level.AV_LOG_WARNING)
+            try {
+                // CRITICAL: FFmpeg prints -encoders and -buildconf at AV_LOG_INFO!
+                FFmpegKitConfig.setLogLevel(Level.AV_LOG_INFO)
+                runCatching {
+                    val encSession = FFmpegKit.executeWithArguments(arrayOf("-hide_banner", "-encoders"))
+                    val encText = readSessionText(encSession)
+                    val parsed = parseEncoderNames(encText)
+                    if (parsed.isNotEmpty()) {
+                        availableEncoders = parsed
+                        capabilitiesChecked = true
+                    }
                 }
-            }
-            runCatching {
-                val cfgSession = FFmpegKit.executeWithArguments(arrayOf("-hide_banner", "-buildconf"))
-                if (ReturnCode.isSuccess(cfgSession.returnCode)) {
-                    hasSoxrResampler = cfgSession.output.orEmpty().contains("enable-libsoxr")
+                runCatching {
+                    val cfgSession = FFmpegKit.executeWithArguments(arrayOf("-hide_banner", "-buildconf"))
+                    val cfgText = readSessionText(cfgSession)
+                    hasSoxrResampler = cfgText.contains("enable-libsoxr")
                 }
+            } finally {
+                runCatching { FFmpegKitConfig.setLogLevel(prevLevel) }
             }
-            capabilitiesChecked = true
         }
     }
 
     fun hasEncoder(encoderName: String): Boolean {
         if (!isAvailable()) return false
         ensureCapabilities()
-        return encodersOutput.contains(Regex("""\b${Regex.escape(encoderName)}\b"""))
+        if (availableEncoders.isEmpty()) {
+            // If capability probe output could not be parsed, still allow FFmpeg's guaranteed built-ins
+            return encoderName in builtinEncoders
+        }
+        return encoderName in availableEncoders || encoderName in builtinEncoders
     }
 
     fun hasSoxr(): Boolean {
@@ -224,6 +255,7 @@ object FfmpegEngine {
         val sourceBitDepth = probeSourceBitDepth(track.sourcePath)
         val durationMs = track.durationMs.coerceAtLeast(1L)
         val needsResample = track.sampleRate > 0 && track.sampleRate != targetSampleRate
+        val needsChannelChange = track.channelCount > 0 && track.channelCount != targetChannels
 
         val argList = mutableListOf(
             "-y",
@@ -238,8 +270,10 @@ object FfmpegEngine {
             argList += listOf("-af", buildResampleFilter(targetSampleRate, useSoxr = hasSoxr()))
             argList += listOf("-ar", targetSampleRate.toString())
         }
+        if (needsChannelChange) {
+            argList += listOf("-ac", targetChannels.toString())
+        }
         argList += listOf(
-            "-ac", targetChannels.toString(),
             "-c:a", "pcm_f32le",
             "-f", "f32le",
             outputFloatFile.absolutePath,
@@ -317,6 +351,118 @@ object FfmpegEngine {
         return true
     }
 
+    /**
+     * Direct single-track lossless-to-lossless FFmpeg conversion (FLAC / WAV / AIFF) bypassing
+     * any intermediate float PCM file or mixer buffer so output remains bit-exact when sample
+     * rate, channels, and bit depth match (or cleanly up/down-converts with true lossless coding).
+     */
+    suspend fun encodeDirectLosslessFromSource(
+        track: AudioTrackItem,
+        outputFile: File,
+        format: OutputFormat,
+        targetSampleRate: Int,
+        targetChannels: Int,
+        targetBitDepth: Int,
+        onProgress: (Float) -> Unit = {},
+    ): Boolean {
+        if (!isAvailable() || !format.isLossless) return false
+        val srcFile = File(track.sourcePath)
+        if (!srcFile.exists() || srcFile.length() == 0L) return false
+        val mapArg = resolveAudioMapArg(track) ?: return false
+
+        val srcBitDepth = probeSourceBitDepth(track.sourcePath)
+        val safeBitDepth = if (targetBitDepth == 24) 24 else 16
+        val needsResample = track.sampleRate > 0 && track.sampleRate != targetSampleRate
+        val needsChannelChange = track.channelCount > 0 && track.channelCount != targetChannels
+        val applyDither = safeBitDepth == 16 && (srcBitDepth > 16 || needsResample)
+
+        val args = buildDirectLosslessArgs(
+            inputPath = track.sourcePath,
+            mapArg = mapArg,
+            outputPath = outputFile.absolutePath,
+            format = format,
+            targetSampleRate = targetSampleRate,
+            targetChannels = targetChannels,
+            targetBitDepth = safeBitDepth,
+            needsResample = needsResample,
+            needsChannelChange = needsChannelChange,
+            applyDitherFor16Bit = applyDither,
+            useSoxr = hasSoxr(),
+        )
+
+        outputFile.parentFile?.mkdirs()
+        if (outputFile.exists()) outputFile.delete()
+        val durationMs = track.durationMs.coerceAtLeast(1L)
+        val ok = executeAsync(args, durationMs, onProgress)
+        if (!ok || !outputFile.exists() || outputFile.length() < 44L) {
+            outputFile.delete()
+            return false
+        }
+        onProgress(1f)
+        return true
+    }
+
+    internal fun buildDirectLosslessArgs(
+        inputPath: String,
+        mapArg: String,
+        outputPath: String,
+        format: OutputFormat,
+        targetSampleRate: Int,
+        targetChannels: Int,
+        targetBitDepth: Int,
+        needsResample: Boolean,
+        needsChannelChange: Boolean,
+        applyDitherFor16Bit: Boolean,
+        useSoxr: Boolean,
+    ): Array<String> {
+        val safeBitDepth = if (targetBitDepth == 24) 24 else 16
+        val args = mutableListOf(
+            "-y",
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel", "error",
+            "-i", inputPath,
+            "-map", mapArg,
+            "-vn", "-sn", "-dn",
+        )
+        val filterParts = mutableListOf<String>()
+        if (needsResample) {
+            filterParts += buildResampleFilter(targetSampleRate, useSoxr)
+        }
+        if (safeBitDepth == 16 && applyDitherFor16Bit) {
+            filterParts += "aresample=osf=s16:dither_method=triangular"
+        }
+        if (filterParts.isNotEmpty()) {
+            args += listOf("-af", filterParts.joinToString(","))
+        }
+        if (needsResample) {
+            args += listOf("-ar", targetSampleRate.toString())
+        }
+        if (needsChannelChange) {
+            args += listOf("-ac", targetChannels.toString())
+        }
+        when (format) {
+            OutputFormat.WAV -> {
+                args += listOf("-c:a", if (safeBitDepth == 24) "pcm_s24le" else "pcm_s16le", "-f", "wav")
+            }
+            OutputFormat.AIFF -> {
+                args += listOf("-c:a", if (safeBitDepth == 24) "pcm_s24be" else "pcm_s16be", "-f", "aiff")
+            }
+            OutputFormat.FLAC -> {
+                args += listOf("-c:a", "flac", "-compression_level", "8")
+                if (safeBitDepth == 24) {
+                    args += listOf("-sample_fmt", "s32", "-bits_per_raw_sample", "24")
+                } else {
+                    args += listOf("-sample_fmt", "s16")
+                }
+                args += listOf("-f", "flac")
+            }
+            else -> throw IllegalArgumentException("Unsupported lossless format: $format")
+        }
+        args += outputPath
+        return args.toTypedArray()
+    }
+
     internal fun buildResampleFilter(targetSampleRate: Int, useSoxr: Boolean): String {
         return if (useSoxr) {
             "aresample=$targetSampleRate:resampler=soxr:precision=28:cheby=1"
@@ -350,7 +496,7 @@ object FfmpegEngine {
         )
 
         val ditherFilter = if (applyDitherFor16Bit) {
-            "aresample=resampler=swr:dither_method=triangular"
+            "aresample=osf=s16:dither_method=triangular"
         } else {
             null
         }
@@ -571,7 +717,15 @@ object FfmpegEngine {
                     when {
                         ReturnCode.isCancel(rc) -> cont.resumeWithException(CancellationException("FFmpeg cancelled"))
                         ReturnCode.isSuccess(rc) -> cont.resume(true)
-                        else -> cont.resume(false)
+                        else -> {
+                            runCatching {
+                                android.util.Log.e(
+                                    "FfmpegEngine",
+                                    "FFmpeg failed rc=$rc args=${args.joinToString(" ")} log=${readSessionText(session)}",
+                                )
+                            }
+                            cont.resume(false)
+                        }
                     }
                 },
                 null,
@@ -583,6 +737,7 @@ object FfmpegEngine {
                 },
             )
         } catch (t: Throwable) {
+            runCatching { android.util.Log.e("FfmpegEngine", "FFmpeg invocation error", t) }
             if (cont.isActive) cont.resume(false)
             return@suspendCancellableCoroutine
         }

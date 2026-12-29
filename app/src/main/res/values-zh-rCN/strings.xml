@@ -145,6 +145,9 @@
     <string name="settings_dynamic_color_title">莫奈取色（动态色彩）</string>
     <string name="settings_dynamic_color_desc">跟随系统壁纸主色调生成界面配色（Android 12+）</string>
     <string name="settings_dynamic_color_unsupported">当前设备系统低于 Android 12，无法使用莫奈取色</string>
+    <string name="settings_display_scale_title">显示大小</string>
+    <string name="settings_display_scale_desc">调整整个应用界面与文字缩放比例（0.5× 至 2.0×）</string>
+    <string name="settings_display_scale_reset">重置</string>
 
     <!-- History -->
     <string name="label_count_suffix">%1$d 条</string>
@@ -160,6 +163,26 @@
     <string name="history_empty_in_progress_desc">开始合并转换后，可在此实时查看进度或取消任务。</string>
     <string name="history_empty_failed_title">没有失败任务</string>
     <string name="history_empty_failed_desc">若有格式不兼容或解码错误的任务，会自动记录于此方便排查。</string>
+    <string name="action_multi_select">多选</string>
+    <string name="action_done">完成</string>
+    <string name="action_clear_tasks">清空任务</string>
+    <string name="action_cancel_selected">取消所选</string>
+    <string name="action_delete_selected">删除所选</string>
+    <string name="tasks_selected_count">已选 %1$d 项</string>
+    <string name="tasks_delete_output_files_option">同时删除已输出的文件</string>
+    <string name="tasks_delete_selected_title">删除所选的 %1$d 条任务？</string>
+    <string name="tasks_delete_selected_desc">将从任务列表移除所选项目；若勾选下方选项，也会一并删除应用内的输出文件。</string>
+    <string name="tasks_cancel_selected_title">取消所选的 %1$d 个任务？</string>
+    <string name="tasks_cancel_selected_desc">将中止这些正在进行的转换工作并清理临时文件。</string>
+    <string name="tasks_clear_in_progress_title">清空全部进行中任务？</string>
+    <string name="tasks_clear_in_progress_desc">将取消当前全部 %1$d 个正在执行的转换任务。</string>
+    <string name="tasks_clear_completed_title">清空全部已完成任务？</string>
+    <string name="tasks_clear_completed_desc">将清除全部 %1$d 条已完成记录；若勾选下方选项，也会一并删除应用内的输出文件。</string>
+    <string name="tasks_clear_failed_title">清空全部失败任务？</string>
+    <string name="tasks_clear_failed_desc">将清除全部 %1$d 条失败记录。</string>
+    <string name="toast_deleted_count">已删除 %1$d 条任务</string>
+    <string name="toast_cancelled_count">已取消 %1$d 个任务</string>
+    <string name="toast_cleared_tasks">已清空当前分页任务</string>
 
     <!-- Progress & dialogs -->
     <string name="converting_title">正在合并与转换音频…</string>
@@ -187,7 +210,7 @@
     <string name="toast_deleted">已删除任务</string>
     <string name="toast_imported_tracks">已导入 %1$d 条音轨</string>
     <string name="delete_confirm_title">删除此转换文件？</string>
-    <string name="delete_confirm_desc">将同时移除任务与应用内暂存的「%1$s」。</string>
+    <string name="delete_confirm_desc">将从任务列表移除「%1$s」；若勾选下方选项，也会同时删除输出文件。</string>
     <string name="toast_task_queued">已加入后台转换：%1$s</string>
     <string name="toast_task_completed">后台转换完成：%1$s</string>
     <string name="action_view_tasks">查看任务</string>

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -561,36 +564,91 @@ fun RenameTrackDialog(
 @Composable
 fun DeleteRecordDialog(
     fileName: String,
-    onConfirm: () -> Unit,
+    showDeleteFileOption: Boolean = true,
+    onConfirm: (deleteFile: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    TasksConfirmDeleteDialog(
+        title = stringResource(R.string.delete_confirm_title),
+        description = stringResource(R.string.delete_confirm_desc, fileName),
+        confirmLabel = stringResource(R.string.action_delete),
+        showDeleteFilesOption = showDeleteFileOption,
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
+        confirmTestTag = "delete_record_confirm",
+    )
+}
+
+@Composable
+fun TasksConfirmDeleteDialog(
+    title: String,
+    description: String,
+    confirmLabel: String,
+    showDeleteFilesOption: Boolean,
+    onConfirm: (deleteFiles: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+    confirmTestTag: String = "tasks_confirm_delete_button",
+) {
+    var deleteFiles by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        title = {
-            Text(stringResource(R.string.delete_confirm_title))
-        },
+        title = { Text(title) },
         text = {
-            Text(
-                text = stringResource(R.string.delete_confirm_desc, fileName),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (showDeleteFilesOption) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { deleteFiles = !deleteFiles }
+                            .padding(end = 8.dp)
+                            .testTag("delete_output_files_checkbox_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = deleteFiles,
+                            onCheckedChange = { deleteFiles = it },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = MaterialTheme.colorScheme.error,
+                                checkmarkColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            modifier = Modifier.testTag("delete_output_files_checkbox"),
+                        )
+                        Text(
+                            text = stringResource(R.string.tasks_delete_output_files_option),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
         },
         confirmButton = {
             Button(
-                onClick = onConfirm,
+                onClick = { onConfirm(showDeleteFilesOption && deleteFiles) },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError,
                 ),
-                modifier = Modifier.testTag("delete_record_confirm"),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag(confirmTestTag),
             ) {
-                Text(stringResource(R.string.action_delete))
+                Text(confirmLabel)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
                 Text(stringResource(R.string.action_cancel))
             }
         },

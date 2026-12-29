@@ -145,6 +145,9 @@
     <string name="settings_dynamic_color_title">Dynamic Color (Monet)</string>
     <string name="settings_dynamic_color_desc">Adapts app colors from your wallpaper palette (Android 12+)</string>
     <string name="settings_dynamic_color_unsupported">Dynamic color requires Android 12 or higher</string>
+    <string name="settings_display_scale_title">Display Size</string>
+    <string name="settings_display_scale_desc">Scale the entire app interface and text (0.5× to 2.0×)</string>
+    <string name="settings_display_scale_reset">Reset</string>
 
     <!-- History -->
     <string name="label_count_suffix">%1$d items</string>
@@ -160,6 +163,26 @@
     <string name="history_empty_in_progress_desc">Start a conversion to monitor progress or cancel jobs here.</string>
     <string name="history_empty_failed_title">No failed tasks</string>
     <string name="history_empty_failed_desc">Any conversion errors will be logged here for troubleshooting.</string>
+    <string name="action_multi_select">Select</string>
+    <string name="action_done">Done</string>
+    <string name="action_clear_tasks">Clear Tasks</string>
+    <string name="action_cancel_selected">Cancel Selected</string>
+    <string name="action_delete_selected">Delete Selected</string>
+    <string name="tasks_selected_count">%1$d selected</string>
+    <string name="tasks_delete_output_files_option">Also delete output files</string>
+    <string name="tasks_delete_selected_title">Delete %1$d selected tasks?</string>
+    <string name="tasks_delete_selected_desc">Removes the selected entries from Tasks. Check the box below to also delete their cached output files.</string>
+    <string name="tasks_cancel_selected_title">Cancel %1$d selected jobs?</string>
+    <string name="tasks_cancel_selected_desc">Stops the selected conversions and cleans up temporary files.</string>
+    <string name="tasks_clear_in_progress_title">Clear all active jobs?</string>
+    <string name="tasks_clear_in_progress_desc">Cancels all %1$d running conversion jobs.</string>
+    <string name="tasks_clear_completed_title">Clear all completed tasks?</string>
+    <string name="tasks_clear_completed_desc">Removes all %1$d completed records. Check the box below to also delete their cached output files.</string>
+    <string name="tasks_clear_failed_title">Clear all failed tasks?</string>
+    <string name="tasks_clear_failed_desc">Removes all %1$d failed records.</string>
+    <string name="toast_deleted_count">Deleted %1$d tasks</string>
+    <string name="toast_cancelled_count">Cancelled %1$d jobs</string>
+    <string name="toast_cleared_tasks">Cleared tasks in current tab</string>
 
     <!-- Progress & dialogs -->
     <string name="converting_title">Merging &amp; converting…</string>
@@ -187,7 +210,7 @@
     <string name="toast_deleted">Task deleted</string>
     <string name="toast_imported_tracks">Imported %1$d tracks</string>
     <string name="delete_confirm_title">Delete this converted file?</string>
-    <string name="delete_confirm_desc">Removes the task entry and cached file “%1$s”.</string>
+    <string name="delete_confirm_desc">Removes “%1$s” from Tasks. Check the box below to also delete its output file.</string>
     <string name="toast_task_queued">Queued in background: %1$s</string>
     <string name="toast_task_completed">Conversion complete: %1$s</string>
     <string name="action_view_tasks">View Tasks</string>

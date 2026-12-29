@@ -16,4 +16,13 @@ interface ConvertedRecordDao {
 
     @Query("DELETE FROM converted_files WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM converted_files WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
+    @Query("DELETE FROM converted_files WHERE status = :status")
+    suspend fun deleteByStatus(status: String)
+
+    @Query("DELETE FROM converted_files WHERE status != 'FAILED'")
+    suspend fun deleteNonFailed()
 }

@@ -171,6 +171,12 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setDisplayScale(scale: Float) {
+        viewModelScope.launch {
+            appPreferences.setDisplayScale(scale)
+        }
+    }
+
     fun showSnackbar(message: String) {
         _uiState.update { it.copy(snackbarMessage = message) }
     }
@@ -493,6 +499,15 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
         conversionManager.cancelJob(jobId)
     }
 
+    fun cancelJobs(jobIds: Collection<String>) {
+        if (jobIds.isEmpty()) return
+        jobIds.forEach { conversionManager.cancelJob(it) }
+        val lctx = localizedCtx()
+        _uiState.update {
+            it.copy(snackbarMessage = lctx.getString(R.string.toast_cancelled_count, jobIds.size))
+        }
+    }
+
     fun cancelConversion() {
         conversionManager.cancelAll()
     }
@@ -550,17 +565,91 @@ class OpusMixViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun deleteRecord(record: ConvertedRecordEntity) {
+    fun deleteRecord(record: ConvertedRecordEntity, deleteFile: Boolean = false) {
         if (playbackState.value.activeId == "history_${record.id}") {
             previewPlayer.stop()
         }
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                runCatching { File(record.filePath).delete() }
+                if (deleteFile && record.filePath.isNotBlank()) {
+                    runCatching { File(record.filePath).delete() }
+                }
                 repository.deleteById(record.id)
             }
             _uiState.update {
                 it.copy(snackbarMessage = localizedCtx().getString(R.string.toast_deleted))
+            }
+        }
+    }
+
+    fun deleteRecords(records: List<ConvertedRecordEntity>, deleteFiles: Boolean) {
+        if (records.isEmpty()) return
+        val idsToStop = records.mapTo(hashSetOf()) { "history_${it.id}" }
+        if (playbackState.value.activeId in idsToStop) {
+            previewPlayer.stop()
+        }
+        val count = records.size
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                if (deleteFiles) {
+                    records.forEach { rec ->
+                        if (rec.filePath.isNotBlank()) {
+                            runCatching { File(rec.filePath).delete() }
+                        }
+                    }
+                }
+                repository.deleteByIds(records.map { it.id })
+            }
+            val lctx = localizedCtx()
+            _uiState.update {
+                it.copy(snackbarMessage = lctx.getString(R.string.toast_deleted_count, count))
+            }
+        }
+    }
+
+    fun clearTabTasks(
+        tab: ConversionStatus,
+        recordsInTab: List<ConvertedRecordEntity>,
+        deleteFiles: Boolean,
+    ) {
+        val lctx = localizedCtx()
+        when (tab) {
+            ConversionStatus.IN_PROGRESS -> {
+                conversionManager.cancelAll()
+                _uiState.update {
+                    it.copy(snackbarMessage = lctx.getString(R.string.toast_cleared_tasks))
+                }
+            }
+            ConversionStatus.COMPLETED -> {
+                val activeId = playbackState.value.activeId
+                if (activeId != null && recordsInTab.any { "history_${it.id}" == activeId }) {
+                    previewPlayer.stop()
+                }
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) {
+                        if (deleteFiles) {
+                            recordsInTab.forEach { rec ->
+                                if (rec.filePath.isNotBlank()) {
+                                    runCatching { File(rec.filePath).delete() }
+                                }
+                            }
+                        }
+                        repository.deleteNonFailed()
+                    }
+                    _uiState.update {
+                        it.copy(snackbarMessage = lctx.getString(R.string.toast_cleared_tasks))
+                    }
+                }
+            }
+            ConversionStatus.FAILED -> {
+                viewModelScope.launch {
+                    withContext(Dispatchers.IO) {
+                        repository.deleteByStatus(ConversionStatus.FAILED.name)
+                    }
+                    _uiState.update {
+                        it.copy(snackbarMessage = lctx.getString(R.string.toast_cleared_tasks))
+                    }
+                }
             }
         }
     }

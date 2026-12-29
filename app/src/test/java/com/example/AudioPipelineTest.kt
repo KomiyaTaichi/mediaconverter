@@ -692,7 +692,7 @@ class AudioPipelineTest {
             "/in.f32", "/out.flac", OutputFormat.FLAC, 44100, 2, 0, 16, applyDitherFor16Bit = true, allEncoders,
         )!!.toList()
         assertTrue(flac16Dither.containsAll(listOf("-c:a", "flac", "-sample_fmt", "s16")))
-        assertTrue(flac16Dither.any { it.contains("dither_method=triangular") })
+        assertTrue(flac16Dither.any { it.contains("osf=s16:dither_method=triangular") })
 
         val mp3Args = com.example.audio.FfmpegEngine.buildEncodeArgs(
             "/in.f32", "/out.mp3", OutputFormat.MP3, 48000, 2, 320, 16, applyDitherFor16Bit = false, allEncoders,
@@ -721,6 +721,68 @@ class AudioPipelineTest {
 
         assertTrue(com.example.audio.FfmpegEngine.buildResampleFilter(48000, true).contains("resampler=soxr"))
         assertTrue(com.example.audio.FfmpegEngine.buildResampleFilter(48000, false).contains("resampler=swr"))
+    }
+
+    @Test
+    fun ffmpegEncoderParserAndDirectLosslessArgs() {
+        val sampleOutput = """
+            Encoders:
+             A....D aac                  AAC (Advanced Audio Coding)
+             A..X.D flac                 FLAC (Free Lossless Audio Codec)
+             A....D libmp3lame           libmp3lame MP3 (MPEG audio layer 3)
+             A....D libopus              libopus Opus
+             V....D libx264              H.264
+        """.trimIndent()
+        val parsed = com.example.audio.FfmpegEngine.parseEncoderNames(sampleOutput)
+        assertTrue(parsed.containsAll(listOf("aac", "flac", "libmp3lame", "libopus")))
+
+        // Bit-exact 24-bit FLAC pass-through omits -af, -ar, and -ac
+        val exactFlac = com.example.audio.FfmpegEngine.buildDirectLosslessArgs(
+            inputPath = "/in.wav",
+            mapArg = "0:a:0",
+            outputPath = "/out.flac",
+            format = OutputFormat.FLAC,
+            targetSampleRate = 96000,
+            targetChannels = 2,
+            targetBitDepth = 24,
+            needsResample = false,
+            needsChannelChange = false,
+            applyDitherFor16Bit = false,
+            useSoxr = true,
+        ).toList()
+        assertFalse(exactFlac.contains("-af"))
+        assertFalse(exactFlac.contains("-ar"))
+        assertFalse(exactFlac.contains("-ac"))
+        assertTrue(exactFlac.containsAll(listOf("-c:a", "flac", "-compression_level", "8", "-sample_fmt", "s32", "-bits_per_raw_sample", "24")))
+
+        // Down-convert to 16-bit FLAC with resample and triangular dither
+        val downFlac = com.example.audio.FfmpegEngine.buildDirectLosslessArgs(
+            inputPath = "/in.flac",
+            mapArg = "0:a:0",
+            outputPath = "/out_16.flac",
+            format = OutputFormat.FLAC,
+            targetSampleRate = 44100,
+            targetChannels = 2,
+            targetBitDepth = 16,
+            needsResample = true,
+            needsChannelChange = false,
+            applyDitherFor16Bit = true,
+            useSoxr = true,
+        ).toList()
+        assertTrue(downFlac.contains("-ar"))
+        assertTrue(downFlac.contains("-af"))
+        assertTrue(downFlac.any { it.contains("resampler=soxr") && it.contains("osf=s16:dither_method=triangular") })
+        assertTrue(downFlac.containsAll(listOf("-sample_fmt", "s16")))
+    }
+
+    @Test
+    fun displayScaleClampsToHalfThroughDouble() {
+        assertEquals(0.5f, com.example.data.UserPreferences.clampDisplayScale(0.1f), 0f)
+        assertEquals(0.5f, com.example.data.UserPreferences.clampDisplayScale(0.5f), 0f)
+        assertEquals(1.0f, com.example.data.UserPreferences.clampDisplayScale(Float.NaN), 0f)
+        assertEquals(1.25f, com.example.data.UserPreferences.clampDisplayScale(1.25f), 0f)
+        assertEquals(2.0f, com.example.data.UserPreferences.clampDisplayScale(2.0f), 0f)
+        assertEquals(2.0f, com.example.data.UserPreferences.clampDisplayScale(3.5f), 0f)
     }
 
     private fun writeSinePcm(

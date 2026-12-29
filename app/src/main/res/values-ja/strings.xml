@@ -145,6 +145,9 @@
     <string name="settings_dynamic_color_title">ダイナミックカラー（Monet）</string>
     <string name="settings_dynamic_color_desc">壁紙の色合いに合わせて配色を自動調整（Android 12以降）</string>
     <string name="settings_dynamic_color_unsupported">ダイナミックカラーは Android 12 以降で利用できます</string>
+    <string name="settings_display_scale_title">表示サイズ</string>
+    <string name="settings_display_scale_desc">アプリ全体の UI と文字の表示倍率を調整（0.5×〜2.0×）</string>
+    <string name="settings_display_scale_reset">リセット</string>
 
     <!-- History -->
     <string name="label_count_suffix">%1$d 件</string>
@@ -160,6 +163,26 @@
     <string name="history_empty_in_progress_desc">変換を開始すると、ここで進捗確認やキャンセルができます。</string>
     <string name="history_empty_failed_title">失敗したタスクはありません</string>
     <string name="history_empty_failed_desc">エラーで失敗した変換はここに記録されます。</string>
+    <string name="action_multi_select">選択</string>
+    <string name="action_done">完了</string>
+    <string name="action_clear_tasks">全消去</string>
+    <string name="action_cancel_selected">選択を中止</string>
+    <string name="action_delete_selected">選択を削除</string>
+    <string name="tasks_selected_count">%1$d 件選択中</string>
+    <string name="tasks_delete_output_files_option">出力ファイルも削除する</string>
+    <string name="tasks_delete_selected_title">選択した %1$d 件のタスクを削除しますか？</string>
+    <string name="tasks_delete_selected_desc">タスク一覧から削除します。下のチェックを入れるとアプリ内の出力ファイルも削除します。</string>
+    <string name="tasks_cancel_selected_title">選択した %1$d 件のジョブを中止しますか？</string>
+    <string name="tasks_cancel_selected_desc">実行中の変換処理を停止し、一時ファイルを消去します。</string>
+    <string name="tasks_clear_in_progress_title">進行中のタスクをすべて中止しますか？</string>
+    <string name="tasks_clear_in_progress_desc">実行中の %1$d 件の変換タスクをすべてキャンセルします。</string>
+    <string name="tasks_clear_completed_title">完了したタスクをすべて消去しますか？</string>
+    <string name="tasks_clear_completed_desc">%1$d 件の完了履歴を削除します。下のチェックを入れるとアプリ内の出力ファイルも削除します。</string>
+    <string name="tasks_clear_failed_title">失敗したタスクをすべて消去しますか？</string>
+    <string name="tasks_clear_failed_desc">%1$d 件の失敗履歴を削除します。</string>
+    <string name="toast_deleted_count">%1$d 件のタスクを削除しました</string>
+    <string name="toast_cancelled_count">%1$d 件のジョブを中止しました</string>
+    <string name="toast_cleared_tasks">現在のタブのタスクを消去しました</string>
 
     <!-- Progress & dialogs -->
     <string name="converting_title">結合・変換中…</string>
@@ -187,7 +210,7 @@
     <string name="toast_deleted">タスクを削除しました</string>
     <string name="toast_imported_tracks">%1$d トラックを読み込みました</string>
     <string name="delete_confirm_title">この変換ファイルを削除しますか？</string>
-    <string name="delete_confirm_desc">タスクとアプリ内ファイル「%1$s」を削除します。</string>
+    <string name="delete_confirm_desc">「%1$s」をタスク一覧から削除します。下のチェックを入れると出力ファイルも削除します。</string>
     <string name="toast_task_queued">バックグラウンド変換を開始：%1$s</string>
     <string name="toast_task_completed">変換完了：%1$s</string>
     <string name="action_view_tasks">タスクを見る</string>

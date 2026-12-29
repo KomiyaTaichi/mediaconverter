@@ -5,6 +5,7 @@ import android.net.Uri
 import com.example.R
 import com.example.audio.AudioDecoder
 import com.example.audio.AudioEncoder
+import com.example.audio.FfmpegEngine
 import com.example.audio.FormatSupport
 import com.example.audio.MultiTrackMixer
 import com.example.audio.OutputFolderWriter
@@ -164,127 +165,173 @@ class ConversionManager private constructor(private val appContext: Context) {
                     list.map { j -> if (j.id == jobId) j.copy(fileName = resolvedFileName) else j }
                 }
 
-                val decodedSources = mutableListOf<MultiTrackMixer.TrackPcmSource>()
-                var anyHighBitSource = false
-                var anyResampled = false
                 val totalTracks = activeTracks.size
+                val canDirectLossless = selectedFormat.isLossless &&
+                    totalTracks == 1 &&
+                    !settings.enableSoftLimiter &&
+                    !settings.enableNormalize &&
+                    activeTracks[0].gain == 1f &&
+                    activeTracks[0].pan == 0f &&
+                    activeTracks[0].offsetMs == 0L &&
+                    FfmpegEngine.isAvailable()
 
-                // Stage 1: Decode each active track to full 32-bit IEEE float LE PCM
-                activeTracks.forEachIndexed { idx, track ->
-                    val pcmFile = File(workDir, "dec_${UUID.randomUUID()}.f32")
-                    tempFiles.add(pcmFile)
-                    updateJobProgress(
-                        jobId = jobId,
-                        lctx = lctx,
-                        stage = ConversionStage.DECODING,
-                        progress = idx.toFloat() / totalTracks,
-                        detail = "${idx + 1}/$totalTracks · ${track.displayName}",
-                    )
-                    val info = AudioDecoder.decodeTrackToFloatPcm(
-                        track = track,
-                        outputFloatFile = pcmFile,
-                        targetSampleRate = safeRate,
-                        targetChannels = safeChannels,
-                        onProgress = { p ->
-                            updateJobProgress(
-                                jobId = jobId,
-                                lctx = lctx,
-                                stage = ConversionStage.DECODING,
-                                progress = (idx + p) / totalTracks,
-                                detail = "${idx + 1}/$totalTracks · ${track.displayName}",
-                            )
-                        },
-                    )
-                    if (info.sourceBitDepth > 16) anyHighBitSource = true
-                    if (track.sampleRate != safeRate || track.channelCount != safeChannels) {
-                        anyResampled = true
-                    }
-                    if (info.frameCount > 0L) {
-                        decodedSources.add(
-                            MultiTrackMixer.TrackPcmSource(
-                                track = track,
-                                pcmFile = info.pcmFile,
-                                frameCount = info.frameCount,
-                                isFloatPcm = true,
-                            ),
-                        )
-                    }
-                }
-
-                if (decodedSources.isEmpty()) {
-                    throw IllegalStateException(lctx.getString(R.string.error_decode_empty))
-                }
-
-                // Stage 2: Mix & master in 32-bit IEEE float with C¹ smooth soft limiter
-                val mixedFloatFile = File(workDir, "mix_${UUID.randomUUID()}.f32")
-                tempFiles.add(mixedFloatFile)
-                updateJobProgress(
-                    jobId = jobId,
-                    lctx = lctx,
-                    stage = ConversionStage.MIXING,
-                    progress = 0f,
-                    detail = if (settings.mergeMode == MergeMode.OVERLAY) {
-                        lctx.getString(R.string.status_mixing_overlay, decodedSources.size)
-                    } else {
-                        lctx.getString(R.string.status_mixing_concat, decodedSources.size)
-                    },
-                )
-                val mixResult = MultiTrackMixer.mixFloat(
-                    sources = decodedSources,
-                    outputFloatFile = mixedFloatFile,
-                    sampleRate = safeRate,
-                    channels = safeChannels,
-                    mergeMode = settings.mergeMode,
-                    enableSoftLimiter = settings.enableSoftLimiter,
-                    enableNormalize = settings.enableNormalize,
-                    onProgress = { p ->
-                        updateJobProgress(
-                            jobId = jobId,
-                            lctx = lctx,
-                            stage = ConversionStage.MIXING,
-                            progress = p,
-                            detail = lctx.getString(R.string.status_mixing_float, decodedSources.size),
-                        )
-                    },
-                )
-
-                if (mixResult.totalFrames <= 0L) {
-                    throw IllegalStateException(lctx.getString(R.string.error_mix_empty))
-                }
-
-                // Stage 3: Encode from 32-bit float (true 24-bit lossless, float->LAME MP3, TPDF-dithered 16-bit)
                 val encodeDetail = if (selectedFormat.supportedBitDepths.isNotEmpty()) {
                     "${selectedFormat.displayName} · ${FormatSupport.formatSampleRate(safeRate)} · ${safeBitDepth}-bit"
                 } else {
                     "${selectedFormat.displayName} · ${FormatSupport.formatSampleRate(safeRate)}"
                 }
-                updateJobProgress(
-                    jobId = jobId,
-                    lctx = lctx,
-                    stage = ConversionStage.ENCODING,
-                    progress = 0f,
-                    detail = encodeDetail,
-                )
-                val applyDither = mixResult.dspModified || anyHighBitSource || anyResampled
-                AudioEncoder.encodeFromFloat(
-                    floatPcmFile = mixResult.mixedPcmFile,
-                    outputFile = targetFile,
-                    format = selectedFormat,
-                    sampleRate = safeRate,
-                    channels = safeChannels,
-                    bitrateKbps = if (selectedFormat.isLossless) 0 else settings.bitrateKbps,
-                    pcmBitDepth = safeBitDepth,
-                    applyDitherFor16Bit = applyDither,
-                    onProgress = { p ->
+
+                var outputDurationMs = 0L
+                var usedDirectLossless = false
+                if (canDirectLossless) {
+                    updateJobProgress(
+                        jobId = jobId,
+                        lctx = lctx,
+                        stage = ConversionStage.ENCODING,
+                        progress = 0f,
+                        detail = encodeDetail,
+                    )
+                    val track = activeTracks[0]
+                    usedDirectLossless = FfmpegEngine.encodeDirectLosslessFromSource(
+                        track = track,
+                        outputFile = targetFile,
+                        format = selectedFormat,
+                        targetSampleRate = safeRate,
+                        targetChannels = safeChannels,
+                        targetBitDepth = safeBitDepth,
+                        onProgress = { p ->
+                            updateJobProgress(
+                                jobId = jobId,
+                                lctx = lctx,
+                                stage = ConversionStage.ENCODING,
+                                progress = p,
+                                detail = encodeDetail,
+                            )
+                        },
+                    )
+                    if (usedDirectLossless) {
+                        outputDurationMs = track.durationMs
+                    }
+                }
+
+                if (!usedDirectLossless) {
+                    val decodedSources = mutableListOf<MultiTrackMixer.TrackPcmSource>()
+                    var anyHighBitSource = false
+                    var anyResampled = false
+
+                    // Stage 1: Decode each active track to full 32-bit IEEE float LE PCM
+                    activeTracks.forEachIndexed { idx, track ->
+                        val pcmFile = File(workDir, "dec_${UUID.randomUUID()}.f32")
+                        tempFiles.add(pcmFile)
                         updateJobProgress(
                             jobId = jobId,
                             lctx = lctx,
-                            stage = ConversionStage.ENCODING,
-                            progress = p,
-                            detail = encodeDetail,
+                            stage = ConversionStage.DECODING,
+                            progress = idx.toFloat() / totalTracks,
+                            detail = "${idx + 1}/$totalTracks · ${track.displayName}",
                         )
-                    },
-                )
+                        val info = AudioDecoder.decodeTrackToFloatPcm(
+                            track = track,
+                            outputFloatFile = pcmFile,
+                            targetSampleRate = safeRate,
+                            targetChannels = safeChannels,
+                            onProgress = { p ->
+                                updateJobProgress(
+                                    jobId = jobId,
+                                    lctx = lctx,
+                                    stage = ConversionStage.DECODING,
+                                    progress = (idx + p) / totalTracks,
+                                    detail = "${idx + 1}/$totalTracks · ${track.displayName}",
+                                )
+                            },
+                        )
+                        if (info.sourceBitDepth > 16) anyHighBitSource = true
+                        if (track.sampleRate != safeRate || track.channelCount != safeChannels) {
+                            anyResampled = true
+                        }
+                        if (info.frameCount > 0L) {
+                            decodedSources.add(
+                                MultiTrackMixer.TrackPcmSource(
+                                    track = track,
+                                    pcmFile = info.pcmFile,
+                                    frameCount = info.frameCount,
+                                    isFloatPcm = true,
+                                ),
+                            )
+                        }
+                    }
+
+                    if (decodedSources.isEmpty()) {
+                        throw IllegalStateException(lctx.getString(R.string.error_decode_empty))
+                    }
+
+                    // Stage 2: Mix & master in 32-bit IEEE float with C¹ smooth soft limiter
+                    val mixedFloatFile = File(workDir, "mix_${UUID.randomUUID()}.f32")
+                    tempFiles.add(mixedFloatFile)
+                    updateJobProgress(
+                        jobId = jobId,
+                        lctx = lctx,
+                        stage = ConversionStage.MIXING,
+                        progress = 0f,
+                        detail = if (settings.mergeMode == MergeMode.OVERLAY) {
+                            lctx.getString(R.string.status_mixing_overlay, decodedSources.size)
+                        } else {
+                            lctx.getString(R.string.status_mixing_concat, decodedSources.size)
+                        },
+                    )
+                    val mixResult = MultiTrackMixer.mixFloat(
+                        sources = decodedSources,
+                        outputFloatFile = mixedFloatFile,
+                        sampleRate = safeRate,
+                        channels = safeChannels,
+                        mergeMode = settings.mergeMode,
+                        enableSoftLimiter = settings.enableSoftLimiter,
+                        enableNormalize = settings.enableNormalize,
+                        onProgress = { p ->
+                            updateJobProgress(
+                                jobId = jobId,
+                                lctx = lctx,
+                                stage = ConversionStage.MIXING,
+                                progress = p,
+                                detail = lctx.getString(R.string.status_mixing_float, decodedSources.size),
+                            )
+                        },
+                    )
+
+                    if (mixResult.totalFrames <= 0L) {
+                        throw IllegalStateException(lctx.getString(R.string.error_mix_empty))
+                    }
+                    outputDurationMs = mixResult.durationMs
+
+                    // Stage 3: Encode from 32-bit float (true 24-bit lossless, float->LAME MP3, TPDF-dithered 16-bit)
+                    updateJobProgress(
+                        jobId = jobId,
+                        lctx = lctx,
+                        stage = ConversionStage.ENCODING,
+                        progress = 0f,
+                        detail = encodeDetail,
+                    )
+                    val applyDither = mixResult.dspModified || anyHighBitSource || anyResampled
+                    AudioEncoder.encodeFromFloat(
+                        floatPcmFile = mixResult.mixedPcmFile,
+                        outputFile = targetFile,
+                        format = selectedFormat,
+                        sampleRate = safeRate,
+                        channels = safeChannels,
+                        bitrateKbps = if (selectedFormat.isLossless) 0 else settings.bitrateKbps,
+                        pcmBitDepth = safeBitDepth,
+                        applyDitherFor16Bit = applyDither,
+                        onProgress = { p ->
+                            updateJobProgress(
+                                jobId = jobId,
+                                lctx = lctx,
+                                stage = ConversionStage.ENCODING,
+                                progress = p,
+                                detail = encodeDetail,
+                            )
+                        },
+                    )
+                }
 
                 // Stage 4: Auto-copy to unified output folder if configured
                 var savedFolderName: String? = null
@@ -312,7 +359,7 @@ class ConversionManager private constructor(private val appContext: Context) {
                     mimeType = selectedFormat.mimeType,
                     filePath = targetFile.absolutePath,
                     fileSizeBytes = targetFile.length(),
-                    durationMs = mixResult.durationMs,
+                    durationMs = outputDurationMs,
                     sampleRate = safeRate,
                     channels = safeChannels,
                     bitrateKbps = if (selectedFormat.isLossless) 0 else settings.bitrateKbps,

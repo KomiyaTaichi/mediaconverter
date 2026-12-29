@@ -11,4 +11,12 @@ class ConvertedRecordRepository(private val dao: ConvertedRecordDao) {
     }
 
     suspend fun deleteById(id: Long) = dao.deleteById(id)
+
+    suspend fun deleteByIds(ids: List<Long>) {
+        if (ids.isNotEmpty()) dao.deleteByIds(ids)
+    }
+
+    suspend fun deleteByStatus(status: String) = dao.deleteByStatus(status)
+
+    suspend fun deleteNonFailed() = dao.deleteNonFailed()
 }

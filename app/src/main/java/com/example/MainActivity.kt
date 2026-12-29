@@ -14,13 +14,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -30,15 +37,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material.icons.rounded.Tune
@@ -53,20 +67,19 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -76,6 +89,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -97,9 +112,20 @@ import com.example.ui.screens.PROJECT_GITHUB_URL
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.OpusMixTheme
 import com.example.ui.theme.resolveIsDarkTheme
+import com.example.data.UserPreferences
 import com.example.util.LocaleHelper
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
+
+private enum class NoticeTone { INFO, SUCCESS, ERROR }
+
+private data class FloatingNotice(
+    val id: Long,
+    val message: String,
+    val tone: NoticeTone,
+    val targetTab: ConversionStatus? = null,
+)
 
 private enum class StudioTab(
     val routeId: String,
@@ -251,7 +277,17 @@ fun OpusMixApp(
     var showLanguagePicker by rememberSaveable { mutableStateOf(false) }
     var hasPromptedNotifications by rememberSaveable { mutableStateOf(false) }
 
-    val snackbarHostState = remember { SnackbarHostState() }
+    var floatingNotice by remember { mutableStateOf<FloatingNotice?>(null) }
+    var noticeCounter by remember { mutableLongStateOf(0L) }
+    val showNotice: (String, NoticeTone, ConversionStatus?) -> Unit = { message, tone, targetTab ->
+        noticeCounter += 1L
+        floatingNotice = FloatingNotice(
+            id = noticeCounter,
+            message = message,
+            tone = tone,
+            targetTab = targetTab,
+        )
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -289,53 +325,41 @@ fun OpusMixApp(
         }
     }
 
+    LaunchedEffect(floatingNotice?.id) {
+        val current = floatingNotice ?: return@LaunchedEffect
+        val timeoutMs = when (current.tone) {
+            NoticeTone.INFO -> 2200L
+            NoticeTone.SUCCESS, NoticeTone.ERROR -> 3000L
+        }
+        delay(timeoutMs)
+        if (floatingNotice?.id == current.id) {
+            floatingNotice = null
+        }
+    }
+
     LaunchedEffect(uiState.snackbarMessage) {
         val msg = uiState.snackbarMessage
         if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
+            showNotice(msg, NoticeTone.INFO, null)
             viewModel.consumeSnackbar()
         }
     }
 
-    LaunchedEffect(viewModel, localizedContext) {
+    LaunchedEffect(viewModel) {
         viewModel.conversionEvents.collect { event ->
-            val actionLabel = localizedContext.getString(R.string.action_view_tasks)
             when (event) {
                 is ConversionEvent.Queued -> {
-                    val result = snackbarHostState.showSnackbar(
-                        message = event.message,
-                        actionLabel = actionLabel,
-                        duration = SnackbarDuration.Short,
-                    )
-                    if (result == SnackbarResult.ActionPerformed) {
-                        currentTab = StudioTab.TASKS
-                        requestedTasksTab = ConversionStatus.IN_PROGRESS
-                    }
+                    showNotice(event.message, NoticeTone.INFO, null)
                 }
                 is ConversionEvent.Completed -> {
-                    val result = snackbarHostState.showSnackbar(
-                        message = event.message,
-                        actionLabel = actionLabel,
-                        duration = SnackbarDuration.Long,
-                    )
-                    if (result == SnackbarResult.ActionPerformed) {
-                        currentTab = StudioTab.TASKS
-                        requestedTasksTab = ConversionStatus.COMPLETED
-                    }
+                    val tone = if (event.folderSaveFailed) NoticeTone.INFO else NoticeTone.SUCCESS
+                    showNotice(event.message, tone, ConversionStatus.COMPLETED)
                 }
                 is ConversionEvent.Failed -> {
-                    val result = snackbarHostState.showSnackbar(
-                        message = event.message,
-                        actionLabel = actionLabel,
-                        duration = SnackbarDuration.Long,
-                    )
-                    if (result == SnackbarResult.ActionPerformed) {
-                        currentTab = StudioTab.TASKS
-                        requestedTasksTab = ConversionStatus.FAILED
-                    }
+                    showNotice(event.message, NoticeTone.ERROR, ConversionStatus.FAILED)
                 }
                 is ConversionEvent.Cancelled -> {
-                    snackbarHostState.showSnackbar(event.message)
+                    showNotice(event.message, NoticeTone.INFO, null)
                 }
             }
         }
@@ -430,20 +454,30 @@ fun OpusMixApp(
         )
     }
 
+    val baseDensity = LocalDensity.current
+    val scaledDensity = remember(baseDensity, userPreferences.displayScale) {
+        val factor = UserPreferences.clampDisplayScale(userPreferences.displayScale)
+        Density(
+            density = baseDensity.density * factor,
+            fontScale = baseDensity.fontScale,
+        )
+    }
+
     CompositionLocalProvider(
         LocalContext provides localizedContext,
         LocalConfiguration provides localizedContext.resources.configuration,
+        LocalDensity provides scaledDensity,
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useRail = maxWidth >= 600.dp
-            val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        Box(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val useRail = maxWidth >= 600.dp
+                val isImeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
-            Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                containerColor = MaterialTheme.colorScheme.background,
-                contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-                bottomBar = {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    containerColor = MaterialTheme.colorScheme.background,
+                    contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
+                    bottomBar = {
                     if (!useRail && !isImeVisible) {
                         NavigationBar(
                             containerColor = MaterialTheme.colorScheme.surface,
@@ -582,12 +616,15 @@ fun OpusMixApp(
                                 records = history,
                                 playbackState = playbackState,
                                 onCancelActiveJob = viewModel::cancelJob,
+                                onCancelActiveJobs = viewModel::cancelJobs,
                                 onTogglePlay = viewModel::toggleHistoryPlayback,
                                 onSeek = viewModel::seekPlayback,
                                 onStopPlayback = viewModel::stopPlayback,
                                 onSaveToDevice = launchSaveToDevice,
                                 onShare = shareRecord,
                                 onDeleteRequest = { deleteTarget = it },
+                                onDeleteRecords = viewModel::deleteRecords,
+                                onClearTabTasks = viewModel::clearTabTasks,
                                 requestedTab = requestedTasksTab,
                                 onRequestedTabConsumed = { requestedTasksTab = null },
                             )
@@ -600,10 +637,43 @@ fun OpusMixApp(
                                 onThemeModeChange = viewModel::setThemeMode,
                                 onPureBlackDarkChange = viewModel::setPureBlackDark,
                                 onDynamicColorChange = viewModel::setDynamicColor,
+                                onDisplayScaleChange = viewModel::setDisplayScale,
                                 onOpenProjectLink = openProjectLink,
                             )
                         }
                     }
+                }
+            }
+            }
+
+            // Non-blocking translucent floating notification pill at top center;
+            // touches outside the pill pass straight through to underlying controls.
+            AnimatedVisibility(
+                visible = floatingNotice != null,
+                enter = slideInVertically(
+                    animationSpec = tween(220, easing = FastOutSlowInEasing),
+                    initialOffsetY = { -it },
+                ) + fadeIn(tween(180)),
+                exit = slideOutVertically(
+                    animationSpec = tween(180, easing = FastOutSlowInEasing),
+                    targetOffsetY = { -it },
+                ) + fadeOut(tween(160)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, start = 16.dp, end = 16.dp),
+            ) {
+                floatingNotice?.let { notice ->
+                    FloatingNoticePill(
+                        notice = notice,
+                        onClick = {
+                            notice.targetTab?.let { targetTab ->
+                                currentTab = StudioTab.TASKS
+                                requestedTasksTab = targetTab
+                            }
+                            floatingNotice = null
+                        },
+                    )
                 }
             }
         }
@@ -631,13 +701,62 @@ fun OpusMixApp(
         }
 
         deleteTarget?.let { target ->
+            val hasOutputFile = target.status != ConversionStatus.FAILED.name && target.filePath.isNotBlank()
             DeleteRecordDialog(
                 fileName = target.fileName,
-                onConfirm = {
-                    viewModel.deleteRecord(target)
+                showDeleteFileOption = hasOutputFile,
+                onConfirm = { deleteFile ->
+                    viewModel.deleteRecord(target, deleteFile = deleteFile)
                     deleteTarget = null
                 },
                 onDismiss = { deleteTarget = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingNoticePill(
+    notice: FloatingNotice,
+    onClick: () -> Unit,
+) {
+    val accent = when (notice.tone) {
+        NoticeTone.INFO -> MaterialTheme.colorScheme.primary
+        NoticeTone.SUCCESS -> MaterialTheme.colorScheme.secondary
+        NoticeTone.ERROR -> MaterialTheme.colorScheme.error
+    }
+    val icon = when (notice.tone) {
+        NoticeTone.INFO -> Icons.Rounded.Info
+        NoticeTone.SUCCESS -> Icons.Rounded.CheckCircle
+        NoticeTone.ERROR -> Icons.Rounded.ErrorOutline
+    }
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.86f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        shadowElevation = 4.dp,
+        modifier = Modifier
+            .widthIn(max = 460.dp)
+            .clickable(onClick = onClick)
+            .testTag("floating_notice_pill"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = notice.message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

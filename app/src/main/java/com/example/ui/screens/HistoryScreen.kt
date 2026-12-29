@@ -9,7 +9,9 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,14 +35,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -50,6 +60,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,24 +87,28 @@ import com.example.model.PlaybackState
 import com.example.ui.ActiveConversionJob
 import com.example.ui.components.ActivePlaybackBar
 import com.example.ui.components.FormatBadge
+import com.example.ui.components.TasksConfirmDeleteDialog
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun HistoryScreen(
     activeJobs: List<ActiveConversionJob>,
     records: List<ConvertedRecordEntity>,
     playbackState: PlaybackState,
     onCancelActiveJob: (String) -> Unit,
+    onCancelActiveJobs: (Set<String>) -> Unit,
     onTogglePlay: (ConvertedRecordEntity) -> Unit,
     onSeek: (Long) -> Unit,
     onStopPlayback: () -> Unit,
     onSaveToDevice: (ConvertedRecordEntity) -> Unit,
     onShare: (ConvertedRecordEntity) -> Unit,
     onDeleteRequest: (ConvertedRecordEntity) -> Unit,
+    onDeleteRecords: (List<ConvertedRecordEntity>, Boolean) -> Unit,
+    onClearTabTasks: (ConversionStatus, List<ConvertedRecordEntity>, Boolean) -> Unit,
     requestedTab: ConversionStatus? = null,
     onRequestedTabConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -119,6 +134,54 @@ fun HistoryScreen(
         }
     }
 
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedActiveIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedRecordIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showBatchConfirmDialog by remember { mutableStateOf(false) }
+    var showClearConfirmDialog by remember { mutableStateOf(false) }
+
+    val exitSelectionMode: () -> Unit = {
+        isSelectionMode = false
+        selectedActiveIds = emptySet()
+        selectedRecordIds = emptySet()
+    }
+
+    LaunchedEffect(selectedTab) {
+        exitSelectionMode()
+    }
+
+    LaunchedEffect(activeJobs, completedRecords, failedRecords) {
+        val validActive = activeJobs.mapTo(hashSetOf()) { it.id }
+        val filteredActive = selectedActiveIds.intersect(validActive)
+        if (filteredActive.size != selectedActiveIds.size) {
+            selectedActiveIds = filteredActive
+        }
+        val validRecords = (if (selectedTab == ConversionStatus.FAILED) failedRecords else completedRecords)
+            .mapTo(hashSetOf()) { it.id }
+        val filteredRecords = selectedRecordIds.intersect(validRecords)
+        if (filteredRecords.size != selectedRecordIds.size) {
+            selectedRecordIds = filteredRecords
+        }
+        val currentTabEmpty = when (selectedTab) {
+            ConversionStatus.IN_PROGRESS -> activeJobs.isEmpty()
+            ConversionStatus.COMPLETED -> completedRecords.isEmpty()
+            ConversionStatus.FAILED -> failedRecords.isEmpty()
+        }
+        if (isSelectionMode && currentTabEmpty) {
+            exitSelectionMode()
+        }
+    }
+
+    val currentTabCount = when (selectedTab) {
+        ConversionStatus.IN_PROGRESS -> activeJobs.size
+        ConversionStatus.COMPLETED -> completedRecords.size
+        ConversionStatus.FAILED -> failedRecords.size
+    }
+    val selectedCountInTab = when (selectedTab) {
+        ConversionStatus.IN_PROGRESS -> selectedActiveIds.size
+        ConversionStatus.COMPLETED, ConversionStatus.FAILED -> selectedRecordIds.size
+    }
+    val allSelectedInTab = currentTabCount > 0 && selectedCountInTab == currentTabCount
     val totalCount = activeJobs.size + records.size
 
     Column(
@@ -134,21 +197,62 @@ fun HistoryScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = stringResource(R.string.nav_history),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
-                if (totalCount > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text(
-                        text = stringResource(R.string.label_count_suffix, totalCount),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        text = stringResource(R.string.nav_history),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
                     )
+                    if (totalCount > 0) {
+                        Text(
+                            text = stringResource(R.string.label_count_suffix, totalCount),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                if (currentTabCount > 0) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                if (isSelectionMode) {
+                                    exitSelectionMode()
+                                } else {
+                                    isSelectionMode = true
+                                }
+                            },
+                            modifier = Modifier.testTag("tasks_multi_select_toggle"),
+                        ) {
+                            Icon(
+                                imageVector = if (isSelectionMode) Icons.Rounded.Close else Icons.Rounded.Checklist,
+                                contentDescription = stringResource(
+                                    if (isSelectionMode) R.string.action_done else R.string.action_multi_select,
+                                ),
+                                tint = if (isSelectionMode) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        IconButton(
+                            onClick = { showClearConfirmDialog = true },
+                            modifier = Modifier.testTag("tasks_clear_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteSweep,
+                                contentDescription = stringResource(R.string.action_clear_tasks),
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -204,7 +308,115 @@ fun HistoryScreen(
                 )
             }
 
+            // Selection action bar shown while multi-selecting
+            if (isSelectionMode && currentTabCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .testTag("tasks_selection_bar"),
+                ) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.tasks_selected_count, selectedCountInTab),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    when (selectedTab) {
+                                        ConversionStatus.IN_PROGRESS -> {
+                                            selectedActiveIds = if (allSelectedInTab) {
+                                                emptySet()
+                                            } else {
+                                                activeJobs.mapTo(hashSetOf()) { it.id }
+                                            }
+                                        }
+                                        ConversionStatus.COMPLETED -> {
+                                            selectedRecordIds = if (allSelectedInTab) {
+                                                emptySet()
+                                            } else {
+                                                completedRecords.mapTo(hashSetOf()) { it.id }
+                                            }
+                                        }
+                                        ConversionStatus.FAILED -> {
+                                            selectedRecordIds = if (allSelectedInTab) {
+                                                emptySet()
+                                            } else {
+                                                failedRecords.mapTo(hashSetOf()) { it.id }
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tasks_select_all_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SelectAll,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    stringResource(
+                                        if (allSelectedInTab) R.string.action_clear_selection else R.string.action_select_all,
+                                    ),
+                                )
+                            }
+                            Button(
+                                onClick = { showBatchConfirmDialog = true },
+                                enabled = selectedCountInTab > 0,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError,
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("tasks_batch_action_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (selectedTab == ConversionStatus.IN_PROGRESS) {
+                                        Icons.Rounded.Cancel
+                                    } else {
+                                        Icons.Rounded.DeleteOutline
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    stringResource(
+                                        if (selectedTab == ConversionStatus.IN_PROGRESS) {
+                                            R.string.action_cancel_selected
+                                        } else {
+                                            R.string.action_delete_selected
+                                        },
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (selectedTab == ConversionStatus.COMPLETED &&
+                !isSelectionMode &&
                 playbackState.activeId != null &&
                 playbackState.isHistoryFile
             ) {
@@ -257,6 +469,19 @@ fun HistoryScreen(
                                     ActiveJobCard(
                                         job = job,
                                         dateFormat = dateFormat,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = job.id in selectedActiveIds,
+                                        onToggleSelect = {
+                                            selectedActiveIds = if (job.id in selectedActiveIds) {
+                                                selectedActiveIds - job.id
+                                            } else {
+                                                selectedActiveIds + job.id
+                                            }
+                                        },
+                                        onEnterSelection = {
+                                            isSelectionMode = true
+                                            selectedActiveIds = selectedActiveIds + job.id
+                                        },
                                         onCancel = { onCancelActiveJob(job.id) },
                                         modifier = Modifier.animateItem(),
                                     )
@@ -286,6 +511,19 @@ fun HistoryScreen(
                                         record = record,
                                         isPlaying = isPlaying,
                                         dateFormat = dateFormat,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = record.id in selectedRecordIds,
+                                        onToggleSelect = {
+                                            selectedRecordIds = if (record.id in selectedRecordIds) {
+                                                selectedRecordIds - record.id
+                                            } else {
+                                                selectedRecordIds + record.id
+                                            }
+                                        },
+                                        onEnterSelection = {
+                                            isSelectionMode = true
+                                            selectedRecordIds = selectedRecordIds + record.id
+                                        },
                                         onTogglePlay = { onTogglePlay(record) },
                                         onSaveToDevice = { onSaveToDevice(record) },
                                         onShare = { onShare(record) },
@@ -315,6 +553,19 @@ fun HistoryScreen(
                                     FailedRecordCard(
                                         record = record,
                                         dateFormat = dateFormat,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = record.id in selectedRecordIds,
+                                        onToggleSelect = {
+                                            selectedRecordIds = if (record.id in selectedRecordIds) {
+                                                selectedRecordIds - record.id
+                                            } else {
+                                                selectedRecordIds + record.id
+                                            }
+                                        },
+                                        onEnterSelection = {
+                                            isSelectionMode = true
+                                            selectedRecordIds = selectedRecordIds + record.id
+                                        },
                                         onDeleteRequest = { onDeleteRequest(record) },
                                         modifier = Modifier.animateItem(),
                                     )
@@ -326,12 +577,119 @@ fun HistoryScreen(
             }
         }
     }
+
+    if (showBatchConfirmDialog) {
+        when (selectedTab) {
+            ConversionStatus.IN_PROGRESS -> {
+                TasksConfirmDeleteDialog(
+                    title = stringResource(R.string.tasks_cancel_selected_title, selectedActiveIds.size),
+                    description = stringResource(R.string.tasks_cancel_selected_desc),
+                    confirmLabel = stringResource(R.string.action_cancel_selected),
+                    showDeleteFilesOption = false,
+                    onConfirm = {
+                        onCancelActiveJobs(selectedActiveIds)
+                        showBatchConfirmDialog = false
+                        exitSelectionMode()
+                    },
+                    onDismiss = { showBatchConfirmDialog = false },
+                    confirmTestTag = "tasks_batch_confirm_button",
+                )
+            }
+            ConversionStatus.COMPLETED -> {
+                val chosen = completedRecords.filter { it.id in selectedRecordIds }
+                TasksConfirmDeleteDialog(
+                    title = stringResource(R.string.tasks_delete_selected_title, chosen.size),
+                    description = stringResource(R.string.tasks_delete_selected_desc),
+                    confirmLabel = stringResource(R.string.action_delete),
+                    showDeleteFilesOption = true,
+                    onConfirm = { deleteFiles ->
+                        onDeleteRecords(chosen, deleteFiles)
+                        showBatchConfirmDialog = false
+                        exitSelectionMode()
+                    },
+                    onDismiss = { showBatchConfirmDialog = false },
+                    confirmTestTag = "tasks_batch_confirm_button",
+                )
+            }
+            ConversionStatus.FAILED -> {
+                val chosen = failedRecords.filter { it.id in selectedRecordIds }
+                TasksConfirmDeleteDialog(
+                    title = stringResource(R.string.tasks_delete_selected_title, chosen.size),
+                    description = stringResource(R.string.tasks_delete_selected_desc),
+                    confirmLabel = stringResource(R.string.action_delete),
+                    showDeleteFilesOption = false,
+                    onConfirm = {
+                        onDeleteRecords(chosen, false)
+                        showBatchConfirmDialog = false
+                        exitSelectionMode()
+                    },
+                    onDismiss = { showBatchConfirmDialog = false },
+                    confirmTestTag = "tasks_batch_confirm_button",
+                )
+            }
+        }
+    }
+
+    if (showClearConfirmDialog) {
+        when (selectedTab) {
+            ConversionStatus.IN_PROGRESS -> {
+                TasksConfirmDeleteDialog(
+                    title = stringResource(R.string.tasks_clear_in_progress_title),
+                    description = stringResource(R.string.tasks_clear_in_progress_desc, activeJobs.size),
+                    confirmLabel = stringResource(R.string.action_clear_tasks),
+                    showDeleteFilesOption = false,
+                    onConfirm = {
+                        onClearTabTasks(ConversionStatus.IN_PROGRESS, emptyList(), false)
+                        showClearConfirmDialog = false
+                        exitSelectionMode()
+                    },
+                    onDismiss = { showClearConfirmDialog = false },
+                    confirmTestTag = "tasks_clear_confirm_button",
+                )
+            }
+            ConversionStatus.COMPLETED -> {
+                TasksConfirmDeleteDialog(
+                    title = stringResource(R.string.tasks_clear_completed_title),
+                    description = stringResource(R.string.tasks_clear_completed_desc, completedRecords.size),
+                    confirmLabel = stringResource(R.string.action_clear_tasks),
+                    showDeleteFilesOption = true,
+                    onConfirm = { deleteFiles ->
+                        onClearTabTasks(ConversionStatus.COMPLETED, completedRecords, deleteFiles)
+                        showClearConfirmDialog = false
+                        exitSelectionMode()
+                    },
+                    onDismiss = { showClearConfirmDialog = false },
+                    confirmTestTag = "tasks_clear_confirm_button",
+                )
+            }
+            ConversionStatus.FAILED -> {
+                TasksConfirmDeleteDialog(
+                    title = stringResource(R.string.tasks_clear_failed_title),
+                    description = stringResource(R.string.tasks_clear_failed_desc, failedRecords.size),
+                    confirmLabel = stringResource(R.string.action_clear_tasks),
+                    showDeleteFilesOption = false,
+                    onConfirm = {
+                        onClearTabTasks(ConversionStatus.FAILED, failedRecords, false)
+                        showClearConfirmDialog = false
+                        exitSelectionMode()
+                    },
+                    onDismiss = { showClearConfirmDialog = false },
+                    confirmTestTag = "tasks_clear_confirm_button",
+                )
+            }
+        }
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ActiveJobCard(
     job: ActiveConversionJob,
     dateFormat: SimpleDateFormat,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelect: () -> Unit,
+    onEnterSelection: () -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -344,10 +702,22 @@ private fun ActiveJobCard(
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = { if (isSelectionMode) onToggleSelect() },
+                onLongClick = { if (!isSelectionMode) onEnterSelection() },
+            )
             .testTag("history_active_card_${job.id}"),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.5.dp,
+            color = MaterialTheme.colorScheme.primary,
+        ),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -358,6 +728,14 @@ private fun ActiveJobCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
             ) {
+                if (isSelectionMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect() },
+                        colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -414,38 +792,45 @@ private fun ActiveJobCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                OutlinedButton(
-                    onClick = onCancel,
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("history_cancel_job_button"),
+            if (!isSelectionMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Cancel,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.action_cancel),
-                        color = MaterialTheme.colorScheme.error,
-                    )
+                    OutlinedButton(
+                        onClick = onCancel,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("history_cancel_job_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cancel,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.action_cancel),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CompletedRecordCard(
     record: ConvertedRecordEntity,
     isPlaying: Boolean,
     dateFormat: SimpleDateFormat,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelect: () -> Unit,
+    onEnterSelection: () -> Unit,
     onTogglePlay: () -> Unit,
     onSaveToDevice: () -> Unit,
     onShare: () -> Unit,
@@ -457,12 +842,27 @@ private fun CompletedRecordCard(
         else -> MaterialTheme.colorScheme.primary
     }
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = { if (isSelectionMode) onToggleSelect() },
+                onLongClick = { if (!isSelectionMode) onEnterSelection() },
+            )
+            .testTag("history_completed_card_${record.id}"),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
         border = BorderStroke(
-            width = if (isPlaying) 1.5.dp else 1.dp,
-            color = if (isPlaying) accent else MaterialTheme.colorScheme.outline,
+            width = if (isSelected || isPlaying) 1.5.dp else 1.dp,
+            color = when {
+                isSelected -> MaterialTheme.colorScheme.primary
+                isPlaying -> accent
+                else -> MaterialTheme.colorScheme.outline
+            },
         ),
     ) {
         Column(
@@ -474,6 +874,13 @@ private fun CompletedRecordCard(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (isSelectionMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect() },
+                        colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.primary),
+                    )
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -534,75 +941,94 @@ private fun CompletedRecordCard(
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = onTogglePlay,
-                    modifier = Modifier.testTag("history_play_${record.id}"),
+            if (!isSelectionMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) {
-                            stringResource(R.string.action_pause)
-                        } else {
-                            stringResource(R.string.action_play)
-                        },
-                        tint = if (isPlaying) accent else MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                IconButton(
-                    onClick = onSaveToDevice,
-                    modifier = Modifier.testTag("history_save_${record.id}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.FolderOpen,
-                        contentDescription = stringResource(R.string.action_save_to_device),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                IconButton(
-                    onClick = onShare,
-                    modifier = Modifier.testTag("history_share_${record.id}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = stringResource(R.string.action_share),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                Spacer(Modifier.width(4.dp))
-                IconButton(
-                    onClick = onDeleteRequest,
-                    modifier = Modifier.testTag("history_delete_${record.id}"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = stringResource(R.string.action_delete),
-                        tint = MaterialTheme.colorScheme.error,
-                    )
+                    IconButton(
+                        onClick = onTogglePlay,
+                        modifier = Modifier.testTag("history_play_${record.id}"),
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) {
+                                stringResource(R.string.action_pause)
+                            } else {
+                                stringResource(R.string.action_play)
+                            },
+                            tint = if (isPlaying) accent else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    IconButton(
+                        onClick = onSaveToDevice,
+                        modifier = Modifier.testTag("history_save_${record.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = stringResource(R.string.action_save_to_device),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    IconButton(
+                        onClick = onShare,
+                        modifier = Modifier.testTag("history_share_${record.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = stringResource(R.string.action_share),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    IconButton(
+                        onClick = onDeleteRequest,
+                        modifier = Modifier.testTag("history_delete_${record.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = stringResource(R.string.action_delete),
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FailedRecordCard(
     record: ConvertedRecordEntity,
     dateFormat: SimpleDateFormat,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelect: () -> Unit,
+    onEnterSelection: () -> Unit,
     onDeleteRequest: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = { if (isSelectionMode) onToggleSelect() },
+                onLongClick = { if (!isSelectionMode) onEnterSelection() },
+            )
             .testTag("history_failed_card_${record.id}"),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (isSelected) 2.dp else 1.dp,
+            color = if (isSelected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.error.copy(alpha = 0.55f),
+        ),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -613,12 +1039,20 @@ private fun FailedRecordCard(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.ErrorOutline,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(20.dp),
-                )
+                if (isSelectionMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect() },
+                        colors = CheckboxDefaults.colors(checkedColor = MaterialTheme.colorScheme.error),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.ErrorOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -669,19 +1103,21 @@ private fun FailedRecordCard(
                 overflow = TextOverflow.Ellipsis,
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                IconButton(
-                    onClick = onDeleteRequest,
-                    modifier = Modifier.testTag("history_delete_${record.id}"),
+            if (!isSelectionMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteOutline,
-                        contentDescription = stringResource(R.string.action_delete),
-                        tint = MaterialTheme.colorScheme.error,
-                    )
+                    IconButton(
+                        onClick = onDeleteRequest,
+                        modifier = Modifier.testTag("history_delete_${record.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = stringResource(R.string.action_delete),
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
         }
