@@ -48,6 +48,21 @@ object AudioDecoder {
         outputFloatFile.parentFile?.mkdirs()
         val srcFile = File(track.sourcePath)
 
+        // Primary path: native FFmpeg decoder (bit-exact FLAC/ALAC/WAV/AIFF/APE/WV/Opus/Vorbis/AAC/MP3,
+        // no vendor MediaCodec quirks). Falls through cleanly if unavailable or on error.
+        if (FfmpegEngine.isAvailable()) {
+            val ffDecoded = runCatching {
+                FfmpegEngine.decodeTrackToFloatPcm(
+                    track = track,
+                    outputFloatFile = outputFloatFile,
+                    targetSampleRate = targetSampleRate,
+                    targetChannels = targetChannels,
+                    onProgress = onProgress,
+                )
+            }.getOrNull()
+            if (ffDecoded != null) return ffDecoded
+        }
+
         // Direct RIFF/WAVE fast-path: handles 8/16/24/32-bit integer and 32/64-bit IEEE float accurately
         val wavInfo = if (track.containerTrackIndex == 0 && WavPcmReader.isWavFile(srcFile)) {
             WavPcmReader.inspectInfo(srcFile)
@@ -162,7 +177,8 @@ object AudioDecoder {
                 return DecodedInfo(outputFloatFile, writtenFrames, targetSampleRate, targetChannels, detectedBitDepth)
             }
 
-            // Hint decoder to preserve maximum precision on Android 7+ when supported
+            // Hint decoder to preserve maximum precision on Android 7+ when supported;
+            // negotiated PCM encoding is always verified from codec.outputFormat below.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
                 (mime.equals("audio/flac", ignoreCase = true) ||
                     mime.equals("audio/alac", ignoreCase = true) ||
@@ -185,17 +201,30 @@ object AudioDecoder {
             }
             codec.start()
 
-            var srcRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            val origFormat = extractor.getTrackFormat(safeIndex)
+            var srcRate = if (origFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                origFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             } else {
                 track.sampleRate
             }
-            var srcChannels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
-                format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            var srcChannels = if (origFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                origFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             } else {
                 track.channelCount
             }
-            var pcmEncoding = detectPcmEncoding(format)
+            // IMPORTANT: Always read negotiated PCM encoding from codec.outputFormat, never from
+            // the mutated input `format` where ENCODING_PCM_FLOAT was requested as a hint.
+            var pcmEncoding = AudioFormat.ENCODING_PCM_16BIT
+            runCatching {
+                val outFmt = codec.outputFormat
+                if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    srcRate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                }
+                if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    srcChannels = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                }
+                pcmEncoding = detectPcmEncoding(outFmt)
+            }
             detectedBitDepth = bitDepthForPcmEncoding(pcmEncoding)
 
             var resampler = FloatResampler(srcRate, srcChannels, targetSampleRate, targetChannels)
@@ -233,19 +262,28 @@ object AudioDecoder {
                     when {
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                             val newFmt = codec.outputFormat
-                            srcRate = if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            val newRate = if (newFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
                                 newFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                             } else {
                                 srcRate
                             }
-                            srcChannels = if (newFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            val newChannels = if (newFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
                                 newFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                             } else {
                                 srcChannels
                             }
                             pcmEncoding = detectPcmEncoding(newFmt)
                             detectedBitDepth = bitDepthForPcmEncoding(pcmEncoding)
-                            resampler = FloatResampler(srcRate, srcChannels, targetSampleRate, targetChannels)
+                            if (newRate != srcRate || newChannels != srcChannels) {
+                                val tail = resampler.flush()
+                                if (tail.isNotEmpty()) {
+                                    writeFloats(out, tail)
+                                    writtenFrames += tail.size / targetChannels
+                                }
+                                srcRate = newRate
+                                srcChannels = newChannels
+                                resampler = FloatResampler(srcRate, srcChannels, targetSampleRate, targetChannels)
+                            }
                         }
 
                         outIdx >= 0 -> {
@@ -390,7 +428,21 @@ object AudioDecoder {
             codec.configure(format, null, null, 0)
             codec.start()
 
-            var isFloatPcm = false
+            var isFloatPcm = runCatching {
+                val outFmt = codec.outputFormat
+                sampleRate = if (outFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                } else {
+                    sampleRate
+                }
+                channels = if (outFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                } else {
+                    channels
+                }
+                outFmt.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+                    outFmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT
+            }.getOrDefault(false)
             var formatReported = false
             val info = MediaCodec.BufferInfo()
             var inputDone = false

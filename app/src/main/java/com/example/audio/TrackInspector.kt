@@ -24,11 +24,18 @@ class TrackInspector(private val context: Context) {
             val ext = fileName.substringAfterLast('.', "bin").lowercase()
             val localCopy = File(workDir, "src_${UUID.randomUUID()}.$ext")
 
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(localCopy).use { output ->
-                    input.copyTo(output, bufferSize = 64 * 1024)
-                }
-            } ?: return@withContext emptyList()
+            val copied = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(localCopy).use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                    true
+                } ?: false
+            }.getOrDefault(false)
+            if (!copied) {
+                localCopy.delete()
+                return@withContext emptyList()
+            }
 
             if (localCopy.length() == 0L) {
                 localCopy.delete()
@@ -279,10 +286,20 @@ class TrackInspector(private val context: Context) {
                     audioIdx++
                 }
             } catch (_: Exception) {
-                localCopy.delete()
-                return@withContext emptyList()
+                // Fall through to FFprobe fallback below
             } finally {
                 extractor.release()
+            }
+
+            if (tracks.isEmpty() && FfmpegEngine.isAvailable()) {
+                val ffTracks = FfmpegEngine.probeAudioTracks(
+                    filePath = localCopy.absolutePath,
+                    fileName = fileName,
+                    startAccentIndex = startAccentIndex,
+                )
+                if (ffTracks.isNotEmpty()) {
+                    return@withContext ffTracks
+                }
             }
 
             if (tracks.isEmpty()) {

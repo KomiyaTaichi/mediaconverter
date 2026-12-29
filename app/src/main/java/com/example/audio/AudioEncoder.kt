@@ -48,6 +48,28 @@ object AudioEncoder {
         outputFile.parentFile?.mkdirs()
         val safeBitDepth = if (pcmBitDepth == 24) 24 else 16
 
+        // Primary path: native FFmpeg encoders (true compressed lossless 16/24-bit FLAC,
+        // native C libmp3lame -q:a 0, native libopus -compression_level 10, AAC, WAV/AIFF).
+        if (FfmpegEngine.isAvailable()) {
+            val ffOk = runCatching {
+                FfmpegEngine.encodeFromFloat(
+                    floatPcmFile = floatPcmFile,
+                    outputFile = outputFile,
+                    format = format,
+                    sampleRate = sampleRate,
+                    channels = channels,
+                    bitrateKbps = bitrateKbps,
+                    pcmBitDepth = safeBitDepth,
+                    applyDitherFor16Bit = applyDitherFor16Bit,
+                    onProgress = onProgress,
+                )
+            }.getOrDefault(false)
+            if (ffOk) {
+                verifyOutputNonEmpty(outputFile)
+                return outputFile
+            }
+        }
+
         if (format == OutputFormat.MP3) {
             Mp3Encoder.encodeFromFloat(
                 floatPcmFile = floatPcmFile,

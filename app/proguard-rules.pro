@@ -19,3 +19,8 @@
 # jump3r includes desktop lowlevel wrappers referencing javax.sound.sampled (unused on Android)
 -dontwarn javax.sound.sampled.**
 
+# Keep FFmpegKit native bridge, sessions, callbacks, and exception helpers
+-keep class com.arthenica.ffmpegkit.** { *; }
+-dontwarn com.arthenica.ffmpegkit.**
+-keep class com.arthenica.smartexception.** { *; }
+-dontwarn com.arthenica.smartexception.**

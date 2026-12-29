@@ -152,6 +152,7 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
+  implementation(libs.ffmpeg.kit.full)
   implementation(libs.jump3r)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)

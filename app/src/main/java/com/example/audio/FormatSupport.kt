@@ -13,16 +13,17 @@ object FormatSupport {
 
     fun isFormatSupported(format: OutputFormat): Boolean {
         return when (format) {
-            OutputFormat.MP3, OutputFormat.AU -> true // Pure-Java LAME MP3 & pure-Kotlin G.711 mu-law AU
+            OutputFormat.MP3, OutputFormat.AU -> true // Native libmp3lame / pure-Java LAME & G.711 mu-law AU
             OutputFormat.WAV, OutputFormat.AIFF -> true
-            OutputFormat.FLAC -> true // Uses MediaCodec FLAC if present, else pure-Kotlin lossless FLAC writer
+            OutputFormat.FLAC -> true // Native FFmpeg FLAC (16/24-bit compressed) with Kotlin fallback
             OutputFormat.M4A, OutputFormat.MP4, OutputFormat.AAC, OutputFormat.THREE_GP ->
-                hasEncoderForMime("audio/mp4a-latm")
+                FfmpegEngine.hasEncoder("aac") || hasEncoderForMime("audio/mp4a-latm")
             OutputFormat.OPUS, OutputFormat.OGG, OutputFormat.WEBM -> {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasEncoderForMime("audio/opus")
+                FfmpegEngine.hasEncoder("libopus") ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && hasEncoderForMime("audio/opus"))
             }
-            OutputFormat.AMR_WB -> hasEncoderForMime("audio/amr-wb")
-            OutputFormat.AMR_NB -> hasEncoderForMime("audio/3gpp")
+            OutputFormat.AMR_WB -> FfmpegEngine.hasEncoder("libvo_amrwbenc") || hasEncoderForMime("audio/amr-wb")
+            OutputFormat.AMR_NB -> FfmpegEngine.hasEncoder("libopencore_amrnb") || hasEncoderForMime("audio/3gpp")
         }
     }
 

@@ -664,7 +664,10 @@ class AudioPipelineTest {
 
     @Test
     fun bestQualityDefaultsForAllFormats() {
-        assertEquals(24, ExportSettings().pcmBitDepth)
+        val defaults = ExportSettings()
+        assertEquals(24, defaults.pcmBitDepth)
+        assertFalse("Soft limiter must default off so lossless exports stay bit-transparent", defaults.enableSoftLimiter)
+        assertFalse("Normalize must default off so lossless exports stay bit-transparent", defaults.enableNormalize)
         OutputFormat.entries.forEach { fmt ->
             if (!fmt.isLossless && fmt.supportedBitrates.isNotEmpty()) {
                 assertEquals(
@@ -674,6 +677,50 @@ class AudioPipelineTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun ffmpegCommandBuilderGeneratesOptimalQualityArgs() {
+        val allEncoders: (String) -> Boolean = { true }
+
+        val flac24 = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.flac", OutputFormat.FLAC, 96000, 2, 0, 24, applyDitherFor16Bit = false, allEncoders,
+        )!!.toList()
+        assertTrue(flac24.containsAll(listOf("-c:a", "flac", "-compression_level", "8", "-sample_fmt", "s32", "-bits_per_raw_sample", "24")))
+
+        val flac16Dither = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.flac", OutputFormat.FLAC, 44100, 2, 0, 16, applyDitherFor16Bit = true, allEncoders,
+        )!!.toList()
+        assertTrue(flac16Dither.containsAll(listOf("-c:a", "flac", "-sample_fmt", "s16")))
+        assertTrue(flac16Dither.any { it.contains("dither_method=triangular") })
+
+        val mp3Args = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.mp3", OutputFormat.MP3, 48000, 2, 320, 16, applyDitherFor16Bit = false, allEncoders,
+        )!!.toList()
+        assertTrue(mp3Args.containsAll(listOf("-c:a", "libmp3lame", "-b:a", "320k", "-q:a", "0")))
+
+        val opusArgs = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.opus", OutputFormat.OPUS, 44100, 2, 510, 16, applyDitherFor16Bit = false, allEncoders,
+        )!!.toList()
+        assertTrue(opusArgs.containsAll(listOf("-c:a", "libopus", "-ar", "48000", "-b:a", "510k", "-compression_level", "10", "-application", "audio")))
+
+        val wav24Args = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.wav", OutputFormat.WAV, 192000, 2, 0, 24, applyDitherFor16Bit = false, allEncoders,
+        )!!.toList()
+        assertTrue(wav24Args.containsAll(listOf("-c:a", "pcm_s24le", "-f", "wav")))
+
+        val aiff24Args = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.aiff", OutputFormat.AIFF, 96000, 2, 0, 24, applyDitherFor16Bit = false, allEncoders,
+        )!!.toList()
+        assertTrue(aiff24Args.containsAll(listOf("-c:a", "pcm_s24be", "-f", "aiff")))
+
+        val missingCodec = com.example.audio.FfmpegEngine.buildEncodeArgs(
+            "/in.f32", "/out.mp3", OutputFormat.MP3, 48000, 2, 320, 16, applyDitherFor16Bit = false, { false },
+        )
+        org.junit.Assert.assertNull(missingCodec)
+
+        assertTrue(com.example.audio.FfmpegEngine.buildResampleFilter(48000, true).contains("resampler=soxr"))
+        assertTrue(com.example.audio.FfmpegEngine.buildResampleFilter(48000, false).contains("resampler=swr"))
     }
 
     private fun writeSinePcm(

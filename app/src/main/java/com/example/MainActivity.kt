@@ -115,10 +115,13 @@ private enum class StudioTab(
 
 class MainActivity : ComponentActivity() {
     private val pendingTasksSubTab = MutableStateFlow<ConversionStatus?>(null)
+    private val pendingIncomingUris = MutableStateFlow<List<Uri>>(emptyList())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleNotificationIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
             navigationBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
@@ -144,10 +147,13 @@ class MainActivity : ComponentActivity() {
                 useDynamicColor = userPreferences.useDynamicColor,
             ) {
                 val pendingTab by pendingTasksSubTab.collectAsStateWithLifecycle()
+                val incomingUris by pendingIncomingUris.collectAsStateWithLifecycle()
                 OpusMixApp(
                     viewModel = viewModel,
                     notificationTasksTab = pendingTab,
                     onNotificationTasksTabConsumed = { pendingTasksSubTab.value = null },
+                    incomingUris = incomingUris,
+                    onIncomingUrisConsumed = { pendingIncomingUris.value = emptyList() },
                 )
             }
         }
@@ -156,16 +162,64 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleNotificationIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleNotificationIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(ConversionService.EXTRA_OPEN_TASKS_TAB, false) == true) {
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(ConversionService.EXTRA_OPEN_TASKS_TAB, false)) {
             val sub = intent.getStringExtra(ConversionService.EXTRA_TASKS_SUB_TAB)
             pendingTasksSubTab.value = runCatching {
                 ConversionStatus.valueOf(sub ?: ConversionStatus.IN_PROGRESS.name)
             }.getOrDefault(ConversionStatus.IN_PROGRESS)
             intent.removeExtra(ConversionService.EXTRA_OPEN_TASKS_TAB)
+        }
+
+        val extractedUris = extractSharedOrViewedUris(intent)
+        if (extractedUris.isNotEmpty()) {
+            pendingIncomingUris.value = extractedUris
+            // Clear action so process recreation/rotation won't re-import the same file
+            intent.action = Intent.ACTION_MAIN
+            intent.data = null
+            intent.removeExtra(Intent.EXTRA_STREAM)
+            intent.clipData = null
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractSharedOrViewedUris(intent: Intent): List<Uri> {
+        val uris = linkedSetOf<Uri>()
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                intent.data?.let { uris.add(it) }
+                collectClipDataUris(intent, uris)
+            }
+            Intent.ACTION_SEND -> {
+                val single: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                single?.let { uris.add(it) }
+                collectClipDataUris(intent, uris)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val multiple: ArrayList<Uri>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                multiple?.let { uris.addAll(it) }
+                collectClipDataUris(intent, uris)
+            }
+        }
+        return uris.filter { it.scheme == "content" || it.scheme == "file" }
+    }
+
+    private fun collectClipDataUris(intent: Intent, target: MutableSet<Uri>) {
+        val clip = intent.clipData ?: return
+        for (i in 0 until clip.itemCount) {
+            clip.getItemAt(i)?.uri?.let { target.add(it) }
         }
     }
 }
@@ -175,6 +229,8 @@ fun OpusMixApp(
     viewModel: OpusMixViewModel = viewModel(),
     notificationTasksTab: ConversionStatus? = null,
     onNotificationTasksTabConsumed: () -> Unit = {},
+    incomingUris: List<Uri> = emptyList(),
+    onIncomingUrisConsumed: () -> Unit = {},
 ) {
     val baseContext = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -222,6 +278,14 @@ fun OpusMixApp(
             currentTab = StudioTab.TASKS
             requestedTasksTab = notificationTasksTab
             onNotificationTasksTabConsumed()
+        }
+    }
+
+    LaunchedEffect(incomingUris) {
+        if (incomingUris.isNotEmpty()) {
+            currentTab = StudioTab.MIXER
+            viewModel.importUris(incomingUris)
+            onIncomingUrisConsumed()
         }
     }
 

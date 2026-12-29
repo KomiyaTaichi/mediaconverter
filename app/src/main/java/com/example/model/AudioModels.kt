@@ -220,8 +220,8 @@ data class ExportSettings(
     val bitrateKbps: Int = 512,
     val pcmBitDepth: Int = 24,
     val mergeMode: MergeMode = MergeMode.OVERLAY,
-    val enableSoftLimiter: Boolean = true,
-    val enableNormalize: Boolean = true,
+    val enableSoftLimiter: Boolean = false,
+    val enableNormalize: Boolean = false,
     val outputFileName: String = "",
 )
 
