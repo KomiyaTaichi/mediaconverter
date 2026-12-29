@@ -64,6 +64,7 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 }}
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           KEYSTORE_FILE="${RUNNER_TEMP}/my-upload-key.jks"
           MISSING=""
@@ -74,6 +75,7 @@ jobs:
           echo "Secret check — KEYSTORE_BASE64: $([ -n "$KEYSTORE_BASE64" ] && echo SET || echo MISSING)"
           echo "Secret check — STORE_PASSWORD: $([ -n "$SECRET_STORE_PASSWORD" ] && echo SET || echo MISSING)"
           echo "Secret check — KEY_PASSWORD: $([ -n "$SECRET_KEY_PASSWORD" ] && echo SET || echo MISSING)"
+          echo "Secret check — KEY_ALIAS (optional): $([ -n "$SECRET_KEY_ALIAS" ] && echo SET || echo AUTO_DETECT)"
 
           if [ -z "$MISSING" ]; then
             printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
@@ -81,6 +83,26 @@ jobs:
               echo "::error::KEYSTORE_BASE64 解碼失敗（產生的 keystore 檔案為空）。請確認內容為正確的 Base64 字串。"
               exit 1
             fi
+
+            # app/build.gradle.kts 固定讀取別名 "upload"；若原金鑰別名不同，僅在臨時副本更名（不影響金鑰與簽章憑證）
+            if ! LC_ALL=C keytool -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
+              SRC_ALIAS="$SECRET_KEY_ALIAS"
+              if [ -z "$SRC_ALIAS" ]; then
+                SRC_ALIAS=$(LC_ALL=C keytool -list -keystore "$KEYSTORE_FILE" -storepass "$SECRET_STORE_PASSWORD" | awk -F',' '/PrivateKeyEntry/ { gsub(/^[ \t]+|[ \t]+$/, "", $1); print $1; exit }')
+              fi
+              if [ -z "$SRC_ALIAS" ]; then
+                echo "::error::無法在 keystore 中找到任何 PrivateKeyEntry，請確認 STORE_PASSWORD 是否正確或設定 KEY_ALIAS secret。"
+                exit 1
+              fi
+              echo "Detected non-'upload' key alias in keystore; mapping alias to 'upload' on temporary copy."
+              LC_ALL=C keytool -changealias \
+                -keystore "$KEYSTORE_FILE" \
+                -storepass "$SECRET_STORE_PASSWORD" \
+                -keypass "$SECRET_KEY_PASSWORD" \
+                -alias "$SRC_ALIAS" \
+                -destalias upload
+            fi
+
             echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> "$GITHUB_ENV"
